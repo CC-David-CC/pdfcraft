@@ -62,7 +62,7 @@ class InlineModules(HTMLParser):
         self.lines = text.splitlines(keepends=True)
         self.feed(text)
 
-    def offset(self):
+    def source_offset(self):
         row, column = self.getpos()
         return sum(map(len, self.lines[:row-1]))+column
 
@@ -71,17 +71,17 @@ class InlineModules(HTMLParser):
         if tag == 'script' and 'src' not in attrs:
             if attrs.get('type') != 'module':
                 raise ValueError('Unexpected inline initializer')
-            start = self.offset()
+            start = self.source_offset()
             self.pending = (start, start+len(self.get_starttag_text()))
 
     def handle_endtag(self, tag):
         if tag == 'script' and self.pending:
             start, content = self.pending
-            self.modules.append((start, self.offset()+len('</script>'), self.text[content:self.offset()]))
+            self.modules.append((start, self.source_offset()+len('</script>'), self.text[content:self.source_offset()]))
             self.pending = None
 
 
-def finalize(output, fonts, translations, models, tools):
+def finalize(output, fonts, translations, models, tools, *, compiled_source_commit=None):
     html = (output/'index.html').read_text()
     modules = InlineModules(html).modules
     if len(modules) != 1:
@@ -125,7 +125,9 @@ def finalize(output, fonts, translations, models, tools):
             files.append({'path': path.relative_to(output).as_posix(), 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()})
     if sum(f['path'].endswith('.wasm') for f in files) != 2 or 'name="pdfcraft-ocr-worker"' not in (output/'index.html').read_text():
         raise ValueError('The native app and OCR worker graph must both be present')
-    receipt = {'schema': 'webos-component-build/1', 'component': 'pdfcraft', 'sourceCommit': git(ROOT, 'rev-parse', 'HEAD'),
+    packaging_commit = git(ROOT, 'rev-parse', 'HEAD')
+    receipt = {'schema': 'webos-component-build/1', 'component': 'pdfcraft', 'sourceCommit': compiled_source_commit or packaging_commit,
+               'packagingSourceCommit': packaging_commit,
                'profile': 'development', 'tools': tools, 'buildInputs': verify_inputs(fonts, translations),
                'cargoLockSHA256': hashlib.sha256((ROOT/'Cargo.lock').read_bytes()).hexdigest(), 'files': files,
                'totalBytes': sum(f['bytes'] for f in files), 'qualification': 'Built native browser graph; account/browser acceptance is separate'}
