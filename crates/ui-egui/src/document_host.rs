@@ -76,7 +76,13 @@ impl PdfCraftApp {
         if self.document_host.is_some() || !self.views.is_empty() {
             return Err("document hosting must be configured before opening files".into());
         }
-        self.create_blank();
+        // An untouched starter page is the editing baseline, not imported work.
+        // It has no account path; explicit Save still goes through host confirmation.
+        // open_new marks generated/imported content unsaved, which would make even
+        // opening and immediately closing a blank document ask for a save.
+        let (width, height) = self.blank_paper.points();
+        let bytes = self.session.create_blank(width, height, 1).map_err(|e| e.to_string())?;
+        self.open_bytes("Untitled.pdf", None, bytes.as_ref().clone())?;
         if self.views.len() != 1 {
             return Err("could not create the initial PDF".into());
         }
@@ -515,13 +521,43 @@ mod tests {
     }
 
     #[test]
+    fn untouched_hosted_blank_is_clean_and_can_be_explicitly_saved() {
+        let (mut app, calls) = hosted();
+        let id = app.active_ids().unwrap().1;
+        app.document_host_command("file.new", &json!({}), Some(id)).unwrap();
+        assert!(!app.session.get(id).unwrap().dirty);
+        assert_eq!(app.session.get(id).unwrap().path, None);
+        assert_eq!(app.host_document_state()["documents"][0]["dirty"], false);
+        app.document_host_command("file.saveAs", &json!({"path":"Documents/blank.pdf"}), Some(id)).unwrap();
+        assert_eq!(calls.borrow().len(), 1);
+        assert!(!app.session.get(id).unwrap().dirty);
+        assert_eq!(app.session.get(id).unwrap().path, None, "no account identity before confirmation");
+        assert_eq!(app.host_document_state()["documents"][0]["pendingSaves"], 1);
+        let result =
+            app.document_host_command("ui.hostSaveResult", &json!({"ticket":1,"outcome":"saved","path":"Documents/blank.pdf"}), Some(id)).unwrap();
+        assert_eq!(result["clean"], true);
+        assert_eq!(app.session.get(id).unwrap().path.as_deref(), Some("Documents/blank.pdf"));
+    }
+
+    #[test]
+    fn undoing_the_first_edit_returns_a_hosted_blank_to_its_clean_baseline() {
+        let (mut app, _) = hosted();
+        let id = app.active_ids().unwrap().1;
+        assert!(app.execute("page.rotate"));
+        assert!(app.session.get(id).unwrap().dirty);
+        assert!(app.execute("edit.undo"));
+        assert!(!app.session.get(id).unwrap().dirty);
+        assert_eq!(app.session.get(id).unwrap().path, None);
+    }
+
+    #[test]
     fn host_save_waits_for_confirmation_and_preserves_newer_edits() {
         let (mut app, calls) = hosted();
         let id = app.active_ids().unwrap().1;
         let started = app.document_host_command("file.saveAs", &json!({"path":"Documents/first.pdf"}), Some(id)).unwrap();
         assert_eq!(started["pendingSave"], 1);
         assert_eq!(calls.borrow().len(), 1);
-        assert!(app.session.get(id).unwrap().dirty);
+        assert!(!app.session.get(id).unwrap().dirty, "saving an unchanged blank does not edit it");
         assert_eq!(app.session.get(id).unwrap().path, None);
         app.session.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
         let result =
@@ -538,6 +574,7 @@ mod tests {
     fn failures_do_not_adopt_a_path_and_unknown_writes_cannot_be_repeated() {
         let (mut app, _) = hosted();
         let id = app.active_ids().unwrap().1;
+        app.session.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
         app.document_host_command("file.saveAs", &json!({"path":"Documents/first.pdf"}), Some(id)).unwrap();
         assert!(app.document_host_command("ui.hostSaveResult", &json!({"ticket":1,"outcome":"unknown"}), Some(id)).is_err());
         assert!(app.document_host_command("file.saveAs", &json!({"path":"retry.pdf"}), Some(id)).is_err());

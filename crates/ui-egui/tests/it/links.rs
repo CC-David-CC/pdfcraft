@@ -1,5 +1,4 @@
-//! Community links: the Discord button is one click away everywhere; Help menu, About dialog and
-//! home screen open the ArtCraft and PdfCraft pages.
+//! Community links remain in About, Help and Home; the top bar holds document utilities.
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -18,12 +17,11 @@ fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, P
 }
 
 #[test]
-fn discord_button_in_the_top_bar_opens_discord() {
-    let mut h = harness(|_| {});
-    h.get_by_label("Discord").click();
-    h.run_steps(2);
-    assert_eq!(h.state().last_opened_url.as_deref(), Some(links::DISCORD));
-    assert_eq!(links::DISCORD, "https://discord.gg/artcraft");
+fn the_top_bar_has_no_discord_shortcut_and_keeps_its_utilities() {
+    let h = harness(|_| {});
+    assert!(h.query_by_label("Discord").is_none());
+    h.get_by_label("Preferences");
+    h.get_by_label("Keyboard shortcuts");
 }
 
 #[test]
