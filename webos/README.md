@@ -1,8 +1,9 @@
 # PdfCraft's WebOS document host
 
-Status: integration under qualification. Native engine and UI regression suites
-pass. Final build gates and actual account-backed browser workflows are being
-qualified separately; this directory does not imply deployment.
+This directory implements PdfCraft's WebOS document host. Actual local/hosted
+qualification, selected source pins and deployment status belong to the selecting
+WebOS assembly's PdfCraft report and general Craft integration guide. Source or
+build presence does not qualify every upstream tool.
 
 The maintained fork owns the native PDF engine/UI and this public adapter. The
 parent owns composition, selected submodule commits, whole-system tests and
