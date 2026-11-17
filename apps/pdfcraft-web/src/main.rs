@@ -67,7 +67,12 @@ fn main() {
                     }
                     // eframe never raises a close request on a browser reload or tab close, so `guard_quit` never
                     // prompts; ask the browser to confirm instead while a document has unsaved work or an OCR review is open (#812).
-                    warn_before_unload(app.unsaved_flag.clone());
+                    // The document host reports dirty state to Desktop, which guards the
+                    // entire navigation once. A second iframe handler makes Chromium block
+                    // duplicate confirmation panels during the same reload.
+                    if !document_host {
+                        warn_before_unload(app.unsaved_flag.clone());
+                    }
                     // Host modes (`host` below, over `craft-web-host`): `?host=parent`, a
                     // same-origin page embedding PdfCraft in an iframe (such as the Nextcloud
                     // app), or `data-host="page"` on the canvas, a host that runs the module in
