@@ -81,6 +81,17 @@ class InlineModules(HTMLParser):
             self.pending = None
 
 
+def copy_licence_documents(directory, notices, *, declared_licence_directory=False):
+    for path in directory.rglob('*'):
+        named_licence = path.suffix.lower() in ('.txt', '.md') and ('license' in path.name.lower() or 'licence' in path.name.lower() or path.name.startswith('OFL'))
+        if path.is_file() and (declared_licence_directory or named_licence):
+            if path.is_symlink():
+                raise ValueError('Regular licence documents required')
+            dest = notices/directory.name/path.relative_to(directory)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, dest)
+
+
 def finalize(output, fonts, translations, models, tools, *, compiled_source_commit=None):
     html = (output/'index.html').read_text()
     modules = InlineModules(html).modules
@@ -109,12 +120,9 @@ def finalize(output, fonts, translations, models, tools, *, compiled_source_comm
         destination.parent.mkdir(parents=True,exist_ok=True)
         shutil.copy2(source,destination)
     for directory in [ROOT/'licenses', ROOT/'assets/fonts', fonts, translations]:
-        for path in directory.rglob('*'):
-            if path.is_file() and (path.suffix.lower() in ('.txt', '.md') and ('license' in path.name.lower() or 'licence' in path.name.lower() or path.name.startswith('OFL'))):
-                relative = directory.name+'/'+path.relative_to(directory).as_posix()
-                dest = notices/relative
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, dest)
+        # Every document in the declared licence directory must ship, including
+        # egui-UFL, egui-OFL and egui-Hack-Regular, whose names lack "LICENSE".
+        copy_licence_documents(directory, notices, declared_licence_directory=directory == ROOT/'licenses')
     entries=model_inputs(models)
     shutil.copytree(models,output/'models')
     files = []
