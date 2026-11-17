@@ -95,18 +95,19 @@ def finalize(output, fonts, translations, models, tools, *, compiled_source_comm
     for name in ['LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE', 'ATTRIBUTION.md']:
         shutil.copy2(ROOT/name, notices/name)
     manifest=tomllib.loads((ROOT/'ATTRIBUTION.toml').read_text())
-    for section in ['asset','bundled']:
-        for entry in manifest.get(section,[]):
-            relative=Path(entry['licence_file'])
-            if relative.is_absolute() or '..' in relative.parts:
-                raise ValueError('Source-relative asset licence required')
-            source=ROOT/relative
-            git(ROOT,'ls-files','--error-unmatch','--',str(relative))
-            if source.is_symlink() or not source.is_file():
-                raise ValueError('Regular tracked asset licence required')
-            destination=notices/relative
-            destination.parent.mkdir(parents=True,exist_ok=True)
-            shutil.copy2(source,destination)
+    # Dependency-bundled assets have no per-entry licence_file. Their supplied
+    # notices live in NOTICE and licenses/, which are copied below.
+    for entry in manifest.get('asset',[]):
+        relative=Path(entry['licence_file'])
+        if relative.is_absolute() or '..' in relative.parts:
+            raise ValueError('Source-relative asset licence required')
+        source=ROOT/relative
+        git(ROOT,'ls-files','--error-unmatch','--',str(relative))
+        if source.is_symlink() or not source.is_file():
+            raise ValueError('Regular tracked asset licence required')
+        destination=notices/relative
+        destination.parent.mkdir(parents=True,exist_ok=True)
+        shutil.copy2(source,destination)
     for directory in [ROOT/'licenses', ROOT/'assets/fonts', fonts, translations]:
         for path in directory.rglob('*'):
             if path.is_file() and (path.suffix.lower() in ('.txt', '.md') and ('license' in path.name.lower() or 'licence' in path.name.lower() or path.name.startswith('OFL'))):
