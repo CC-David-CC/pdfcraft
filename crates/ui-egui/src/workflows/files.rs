@@ -906,6 +906,14 @@ impl PdfCraftApp {
     }
 
     pub(crate) fn open_created(&mut self, name: &str, bytes: Arc<Vec<u8>>, message: &str) {
+        match self.forward_host_import(name, &bytes) {
+            Ok(true) => return,
+            Err(error) => {
+                self.notify(error);
+                return;
+            }
+            Ok(false) => {}
+        }
         match self.session.open_new(name, bytes) {
             Ok(id) => {
                 // The reading-colours preference is app-wide: the newly created document starts with it.

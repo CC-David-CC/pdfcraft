@@ -84,11 +84,17 @@ impl PdfCraftApp {
 
     /// Open a document and make it the active tab. Encrypted files raise the password prompt.
     pub fn open_bytes(&mut self, name: &str, path: Option<String>, bytes: Vec<u8>) -> Result<(), String> {
+        if self.forward_host_import(name, &bytes)? {
+            return Ok(());
+        }
         self.startup_superseded = true;
         self.open_bytes_with_focus(name, path, bytes, true)
     }
 
     pub(super) fn open_bytes_with_focus(&mut self, name: &str, path: Option<String>, bytes: Vec<u8>, activate: bool) -> Result<(), String> {
+        if self.forward_host_import(name, &bytes)? {
+            return Ok(());
+        }
         // Files opened before the first frame (the ones named at startup) are drawn once, in the
         // interface language, rather than in English and again when the frame applies it.
         self.apply_status_captions(i18n::Lang::from_pref(&self.language));
@@ -799,6 +805,12 @@ impl PdfCraftApp {
     /// Open a file from a recent list: focus the tab already showing it, else open it (File ▸
     /// Open Recent and the Home view's list share this).
     pub fn open_recent(&mut self, path: &str) {
+        if self.host_routes_documents() {
+            if let Err(error) = self.request_host_document("file.open", serde_json::json!({"path":path})) {
+                self.notify(error);
+            }
+            return;
+        }
         if let Some(i) = self.tab_showing(path) {
             self.active = Some(i);
         } else {
@@ -1037,6 +1049,12 @@ impl PdfCraftApp {
     }
 
     pub fn open_dialog(&mut self) {
+        if self.host_routes_documents() {
+            if let Err(error) = self.request_host_document("file.open", serde_json::json!({})) {
+                self.notify(error);
+            }
+            return;
+        }
         self.startup_superseded = true;
         #[cfg(not(target_arch = "wasm32"))]
         self.pick(pickers::PickFor::Open, Self::open_picker(), true);
@@ -1063,6 +1081,12 @@ impl PdfCraftApp {
     }
 
     pub fn close_tab(&mut self, index: usize) {
+        if self.host_routes_documents() {
+            if let Err(error) = self.request_host_document("file.close", serde_json::json!({})) {
+                self.notify(error);
+            }
+            return;
+        }
         if index >= self.views.len() {
             return;
         }

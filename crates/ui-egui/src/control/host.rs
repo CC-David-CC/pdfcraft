@@ -1,6 +1,13 @@
 use super::{Host, Reply, Value, json};
 
 impl Host for crate::PdfCraftApp {
+    fn document_host(&mut self, params: &Value) -> Reply {
+        let command = params.get("command").and_then(Value::as_str).ok_or("missing hosted command")?;
+        let doc = params.get("doc").map(|d| d.as_u64().map(pdfcraft_engine::DocId).ok_or("invalid PDF identity")).transpose()?;
+        let result = self.document_host_command(command, params.get("params").unwrap_or(&Value::Null), doc);
+        self.sync_document_host();
+        result
+    }
     /// Cancel any in-progress pointer gesture in every open view.
     fn cancel_pointer_gestures(&mut self) {
         for view in &mut self.views {
@@ -16,6 +23,7 @@ impl Host for crate::PdfCraftApp {
         use std::hash::{Hash as _, Hasher as _};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.capture_epoch().hash(&mut hasher);
+        self.host_input_epoch().hash(&mut hasher);
         // The focused widget is part of the input target: keys typed for one field must not land
         // in another after focus moves. Only the id value is hashed, never text.
         let focused = self.ctx.as_ref().and_then(|ctx| ctx.memory(|m| m.focused())).map(|id| id.value());
@@ -79,6 +87,9 @@ impl Host for crate::PdfCraftApp {
         #[cfg(target_arch = "wasm32")]
         let pending_opens: Vec<Value> = Vec::new();
         json!({
+            "hostDocumentVersion": 1,
+            "hostOwnsDocuments": self.document_host.is_some(),
+            "hostDocumentState": self.cached_host_state(),
             "side_panels": crate::side_panels::state(self),
             "documents": docs,
             "pending_opens": pending_opens,
@@ -167,6 +178,9 @@ impl Host for crate::PdfCraftApp {
     }
 
     fn command(&mut self, id: &str) -> Reply {
+        if self.host_paused() {
+            return Err("the desktop is ending this session".into());
+        }
         let spec = pdfcraft_engine::commands::command(id).ok_or_else(|| format!("unknown command {id:?} (see ui.commands)"))?;
         if !self.command_enabled(spec) {
             return Err(format!("{id} is disabled right now"));
@@ -185,6 +199,9 @@ impl Host for crate::PdfCraftApp {
     }
 
     fn set(&mut self, key: &str, value: &str) -> Reply {
+        if self.host_paused() {
+            return Err("the desktop is ending this session".into());
+        }
         self.set_option(key, value).map(|()| json!({ "set": key, "value": value }))
     }
 

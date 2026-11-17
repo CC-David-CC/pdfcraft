@@ -10,3 +10,5 @@ plan/
 # A craft-fonts checkout used as the optional CRAFT_FONTS_DIR build input (CI and releases put it here).
 /craft-fonts
 .claude/
+/webos/__pycache__/
+/webos/tests/__pycache__/

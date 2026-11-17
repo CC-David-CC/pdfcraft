@@ -2921,8 +2921,8 @@ mod tests {
         let page_words = vec![word("recognise", None), word("scanned", None), word("words", None), word("completely", None)];
         let sugg = suggestions("recgnise", &dictionary, &page_words);
         assert_eq!(sugg.first().map(String::as_str), Some("recognise"), "distance 1 beats distance 2");
-        assert!(sugg.contains(&"recognize".to_string()), "distance 2 candidates are in");
-        assert!(!sugg.contains(&"recgnise".to_string()), "never the word itself");
+        assert!(sugg.iter().any(|value| value == "recognize"), "distance 2 candidates are in");
+        assert!(!sugg.iter().any(|value| value == "recgnise"), "never the word itself");
         assert!(sugg.len() <= 5);
         assert!(suggestions("xyzzyx", &dictionary, &page_words).is_empty(), "nothing within distance 2");
         assert!(edit_distance_within_2("kitten", "sitting", 2).is_none(), "distance 3 is out");

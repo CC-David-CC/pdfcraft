@@ -67,6 +67,8 @@ impl PdfCraftApp {
     /// Construct default session, panels, theme and control state with no active property-edit session.
     pub fn new() -> Self {
         Self {
+            document_host: None,
+            preferences_key: Some("pdfcraft".into()),
             panes: Default::default(),
             session: Session::new(),
             status_captions_lang: None,
@@ -559,7 +561,15 @@ impl eframe::App for PdfCraftApp {
             let minimized = self.ctx.as_ref().is_some_and(|c| c.input(|i| i.viewport().minimized == Some(true)));
             self.window_state.keep(storage, minimized);
         }
-        storage.set_string("pdfcraft", self.persist());
+        if let Some(key) = &self.preferences_key {
+            storage.set_string(key, self.persist());
+        }
+    }
+
+    fn persist_egui_memory(&self) -> bool {
+        // Hosted preferences have their own account key; eframe's global widget-memory key
+        // must not carry an account's field/search/widget state into another account or app.
+        self.document_host.is_none() && self.preferences_key.as_deref() == Some("pdfcraft")
     }
 
     /// Starts an update that waits for the exit. On macOS the process ends before the app is dropped.
@@ -592,6 +602,16 @@ impl PdfCraftApp {
         #[cfg(test)]
         self.injected_panic(crate::frame_guard::FramePart::Logic);
         self.ctx = Some(ctx.clone());
+        // A native lease freezes jobs/scripts and UI, while the control channel remains
+        // available to its exact holder. DOM inert alone cannot establish this boundary.
+        if self.host_paused() {
+            if let Some(mut control) = self.control.take() {
+                control.tick(ctx, self);
+                self.control = Some(control);
+            }
+            self.sync_document_host();
+            return;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_script_dialog(ctx);
         #[cfg(not(target_arch = "wasm32"))]
@@ -731,6 +751,7 @@ impl PdfCraftApp {
             self.control = Some(control);
         }
         self.guard_quit(ctx);
+        self.sync_document_host();
         // macOS: quit through `terminate:` instead of dropping the window (Touch Bar crash, #1136).
         #[cfg(target_os = "macos")]
         craft_quit::on_close_request(ctx);
@@ -816,6 +837,16 @@ impl PdfCraftApp {
         #[cfg(test)]
         self.injected_panic(crate::frame_guard::FramePart::Ui);
         let ctx = ui.ctx().clone();
+        if self.host_paused() {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.label("The desktop is ending this session.");
+            });
+            if let Some(mut control) = self.control.take() {
+                control.finish_frame(&ctx, self);
+                self.control = Some(control);
+            }
+            return;
+        }
         i18n::set_current(i18n::Lang::from_pref(&self.language));
         // A language change switches stock chrome between LTR and RTL before anything is drawn.
         theme::sync_direction(&ctx);

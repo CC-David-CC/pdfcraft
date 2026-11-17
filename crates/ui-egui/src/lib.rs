@@ -54,6 +54,7 @@ pub use optimize_ui::{OptimizeDraft, OptimizeTab};
 pub use sign_ui::{DigitalIdEntry, SignDraft, SignGraphic, SignStep};
 mod bidi;
 mod dialogs;
+pub mod document_host;
 pub use edit_text_ui::{CropMode, DragTarget, ImageDrag, ImageHandle, ImageSelection};
 mod editing;
 mod home;
@@ -306,6 +307,10 @@ struct PendingDestination {
 }
 
 pub struct PdfCraftApp {
+    /// Desktop-owned document lifecycle; standalone applications retain their native tabs.
+    pub document_host: Option<document_host::HostedDocuments>,
+    /// Hosted browser preferences are account scoped, without an unscoped fallback.
+    pub preferences_key: Option<String>,
     /// Split view (`panes`); which pane shows each tab is its view's.
     pub panes: panes::Panes,
     /// Tools side and pane widths; which panes are open is `left_open` and `right`.

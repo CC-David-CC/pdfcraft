@@ -79,6 +79,11 @@ impl PdfCraftApp {
     /// frame ordering matches production instead of hiding focus-change bugs.
     #[doc(hidden)]
     pub fn prepare_raw_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if self.host_paused() {
+            raw.events.clear();
+            raw.dropped_files.clear();
+            raw.hovered_files.clear();
+        }
         // The control plugin's input hook runs next: give it this pass's input generation.
         if let Some(control) = &self.control {
             control.set_epoch(self.input_epoch());

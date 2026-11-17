@@ -168,6 +168,15 @@ impl PdfCraftApp {
     }
 
     fn execute_unguarded(&mut self, id: &str) -> bool {
+        if self.host_paused() {
+            return false;
+        }
+        if self.host_routes_documents() && id == "create.blank" {
+            if let Err(error) = self.request_host_document("file.new", serde_json::json!({})) {
+                self.notify(error);
+            }
+            return true;
+        }
         let Some(spec) = commands::command(id) else { return false };
         if !self.command_enabled(spec) {
             let why = self.disabled_reason(spec);

@@ -115,7 +115,7 @@ fn objects_copied_from_one_document_paste_into_another_and_draw_the_same() {
     // Its own /F1 and /Im0 are left alone; what the copy uses came over under other names.
     let doc = s.get(b).unwrap();
     let texts: Vec<_> = doc.editable_objects(0).unwrap().into_iter().filter_map(|o| o.text).collect();
-    assert!(texts.contains(&"Copied".to_string()) && !texts.contains(&"Left".to_string()), "{texts:?}");
+    assert!(texts.iter().any(|value| value == "Copied") && !texts.iter().any(|value| value == "Left"), "{texts:?}");
     let pictures = images(&s, b);
     assert_eq!(pictures.len(), 2);
     assert_ne!(pictures[0], pictures[1]);

@@ -231,6 +231,9 @@ pub fn attach(ctx: &egui::Context) -> (Control, ControlClient) {
 
 /// What a request needs from the app (implemented by `PdfCraftApp`).
 pub(crate) trait Host {
+    fn document_host(&mut self, _params: &Value) -> Reply {
+        Err("document hosting is unavailable".into())
+    }
     /// Return the UI-state snapshot reported by `ui.state`.
     fn state(&self) -> Value;
     /// Run one registered command by id and return its reply.

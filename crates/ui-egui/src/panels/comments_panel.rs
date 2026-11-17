@@ -221,7 +221,7 @@ pub(crate) fn show(
         .filter(|a| !cv.hidden_authors.contains(&a.author.clone().unwrap_or_default()))
         .filter(|a| !status_hidden(a))
         .filter(|a| !cv.hidden_colors.contains(&color_key(a)))
-        .filter(|a| !cv.hidden_checks.contains(&check_label(states.marked_by(a, &prefs.author)).to_string()))
+        .filter(|a| !cv.hidden_checks.iter().any(|value| value == check_label(states.marked_by(a, &prefs.author))))
         .collect();
     let sort = cv.sort;
     match sort {

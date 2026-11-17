@@ -15,6 +15,9 @@ use crate::{
 use crate::{record_link_scan, record_marker_scan};
 
 pub struct Document {
+    /// Distinguishes a live open/reload from other sessions/documents reusing the same DocId.
+    pub(crate) incarnation: Arc<()>,
+    pub(crate) save_epoch: u64,
     pub id: DocId,
     pub name: String,
     pub path: Option<String>,

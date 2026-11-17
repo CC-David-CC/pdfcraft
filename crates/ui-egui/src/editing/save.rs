@@ -91,6 +91,17 @@ impl PdfCraftApp {
         // the dialog's default is not the redacted file.
         let name = if unredacted && !redacted { unredacted_file_name(&name) } else { name };
         let target = if not_delivered || unredacted { SaveTarget::As } else { target };
+        if self.document_host.is_some() {
+            if !self.flatten_fill_sign_for_save(id) {
+                return false;
+            }
+            self.run_document_actions(id, pdfcraft_engine::js::DocumentScriptEvent::WillSave);
+            if let Err(error) = self.begin_host_save(id, &name, target, Box::new(after)) {
+                self.notify_fmt("Couldn't save {name}: {e}", &[("name", &name), ("e", &error)]);
+            }
+            // The document remains unsaved and the continuation waits for durable confirmation.
+            return false;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let doc_path = path.clone();
