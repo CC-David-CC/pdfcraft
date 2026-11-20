@@ -90,6 +90,10 @@ impl Session {
             }
             Ok(())
         };
+        let renumbered = !incremental
+            && !prepared.bytes.starts_with(next.cos.bytes().as_slice())
+            && &next.keys == keys
+            && state.matches(&next.cos);
         rebase(&mut next.cos, &next.keys)?;
         for (_, cos, current_keys, _) in next.undo.iter_mut().chain(next.redo.iter_mut()) {
             rebase(cos, current_keys)?;
@@ -97,6 +101,9 @@ impl Session {
         next.saved = prepared.bytes;
         next.saved_keys = keys.clone();
         next.unsaved_file = false;
+        if renumbered {
+            crate::js::replace_runtime(&mut doc.js_runtime);
+        }
         doc.editor = Some(next);
         doc.save_epoch = doc.save_epoch.wrapping_add(1);
         if let Some(path) = path {
@@ -108,7 +115,8 @@ impl Session {
         // Rebased current content (e.g. an undo back to the prepared state) has the same
         // appearance. Refresh its working bytes so future recovery uses the confirmed base.
         if !doc.dirty {
-            Self::refresh(doc).inspect_err(|_| Self::show_released(doc))?;
+            let refreshed = if renumbered { Self::refresh_renumbered(doc) } else { Self::refresh(doc) };
+            refreshed.inspect_err(|_| Self::show_released(doc))?;
         }
         Ok(!doc.dirty)
     }
