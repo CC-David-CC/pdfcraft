@@ -254,7 +254,16 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
           await api().request('engine.execute',{command:'file.new',params:{template}});check();status.textContent=(temporary ? 'New temporary document.' : 'New document; not saved to your account.');
         }
       }
-      await api().execute('ui.backstage',{value:false});check();await refresh();loaded=true;phase='ready';frame.inert=false;clearTimeout(startup);changed();readyResolve();
+      await api().execute('ui.backstage',{value:false});
+      check();
+      const view = await refresh();
+      // All tools is a docked 272-point panel. Open a narrow document window
+      // in the reader while leaving the user's editing and panel preferences intact.
+      if (frame.clientWidth > 0 && frame.clientWidth <= 540 && view.mode === 'AllTools' && view.left_panel === 'AllTools') {
+        await api().request('ui.command', {id: 'view.read_mode'});
+        check();
+      }
+      loaded=true;phase='ready';frame.inert=false;clearTimeout(startup);changed();readyResolve();
       if(draft||imported)scheduleCheckpoint();
       imported=null;
     }catch(error){if(!disposed){phase='unavailable';loadError=error.message;status.textContent='Could not open '+(resource?.path||'this document')+': '+error.message+' Retry when it is available.';retryButton.textContent='Retry';retryButton.hidden=false;readyReject(error);}throw error;}
