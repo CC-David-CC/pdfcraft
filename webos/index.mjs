@@ -12,6 +12,7 @@ const base64 = bytes => { const parts = []; for (let i = 0; i < bytes.length; i 
 export function mount({instanceId, sessionId, resource = null, imported = null, template = 'blank', recoveryAsCopy = false, profileId = '', files, authority, authorize, recovery = null,
   openFile, activateFile, newDocument, importDocument, closeView, displayName = '', url, signal: parentSignal}) {
   if (!instanceId || !sessionId || !files || typeof authorize !== 'function') throw TypeError('PdfCraft requires explicit instance/session identity, Storage and authorization.');
+  const temporary = files.temporary === true;
   const source = new URL(url, location.href); if (source.origin !== location.origin) throw Error('This PdfCraft integration requires same-origin trusted code.');
   source.searchParams.set('host', 'parent'); source.searchParams.set('author', displayName); source.searchParams.set('documentHost', '1'); source.searchParams.set('control','1');
   if (/^[A-Za-z0-9_:-]{1,256}$/.test(profileId)) source.searchParams.set('hostProfile', profileId);
@@ -157,10 +158,10 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       } else if(!destination){destination=await dialogs.path(original?.path||'Documents/'+message.name);check();if(destination===null){const e=Error('Save cancelled.');e.outcome='cancelled';throw e;}}
       if(!/[.]pdf$/i.test(destination))throw Error('PdfCraft saves PDF files; choose a .pdf filename.');
       if(needsCopy&&destination===original?.path)throw Error('The saved base changed or could not be verified. Use Save As to keep this recovered copy.');
-      status.textContent='Saving to your account…';
+      status.textContent=(temporary ? 'Saving in this tab…' : 'Saving to your account…');
       const saved=await files.write(destination,new Blob([message.bytes]),destination===original?.path?original.sha256:null,{signal:abort.signal});check();
       if(!digest(saved?.sha256))throw Error('Server save confirmation is invalid.');
-      status.textContent='Saved to your account: '+destination;
+      status.textContent=(temporary ? 'Saved in this tab: ' : 'Saved to your account: ')+destination;
       await api().request('engine.execute',{command:'ui.hostSaveResult',params:{ticket:Number(id.slice('pdfcraft-save-'.length)),outcome:'saved',path:destination},doc:Number(documentId)});check();
       if(message.documentSave){bindings.set(documentId,{path:destination,sha256:saved.sha256});needsCopy=false;changed();}
       done.resolve({status:'saved',path:destination,sha256:saved.sha256,committed:true,documentSave:message.documentSave});
@@ -244,13 +245,13 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
           const bytes=opened.data instanceof Blob?new Uint8Array(await opened.data.arrayBuffer()):opened.data;check();
           const result=await openNative({command:'file.open',params:{path:resource.path,data:base64(bytes)}});check();
           if(!Number.isSafeInteger(result.id))throw Error('PdfCraft did not identify the opened document.');
-          currentDocument=String(result.id);bindings.set(currentDocument,{path:resource.path,sha256:opened.sha256});status.textContent='Opened account file: '+resource.path;
+          currentDocument=String(result.id);bindings.set(currentDocument,{path:resource.path,sha256:opened.sha256});status.textContent=(temporary ? 'Opened in this tab: ' : 'Opened account file: ')+resource.path;
         }else if(imported){
           if(!validName(imported.name)||typeof imported.data!=='string'||imported.data.length>Math.ceil(MAX_FILE/3)*4)throw Error('Invalid document import.');
           await openNative({command:'file.open',params:{path:imported.name,data:imported.data,unsaved:true}});check();
-          status.textContent='Imported document; use Save As to save it to your account.';
+          status.textContent=(temporary ? 'Imported document. Use Save As to keep it in this tab.' : 'Imported document; use Save As to save it to your account.');
         }else{
-          await api().request('engine.execute',{command:'file.new',params:{template}});check();status.textContent='New document; not saved to your account.';
+          await api().request('engine.execute',{command:'file.new',params:{template}});check();status.textContent=(temporary ? 'New temporary document.' : 'New document; not saved to your account.');
         }
       }
       await api().execute('ui.backstage',{value:false});check();await refresh();loaded=true;phase='ready';frame.inert=false;clearTimeout(startup);changed();readyResolve();
