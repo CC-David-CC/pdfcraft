@@ -267,8 +267,7 @@ impl PdfCraftApp {
         if let Some(range) = PageRangeOptions::value(f, "range") {
             d.range = range;
         }
-        let selection: Vec<_> = self.views[i].selected.items.iter().copied().collect();
-        let pages = d.range.pages(count, current, &selection);
+        let pages = d.range.pages(count, current, &self.views[i].selected.items);
         if f.bool("auto_crop") == Some(true) {
             if let Some(doc) = self.session.get(id) {
                 match doc.white_margin_crop_edit(&pages) {
