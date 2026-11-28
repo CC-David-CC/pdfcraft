@@ -161,7 +161,11 @@ trailer << /Root 1 0 R >>
     h.set_option("left", "open").unwrap();
     assert!(h.execute("page.organize"));
     h.run_steps(3);
-    for label in ["Select page 1", "Select page 3", "Set page boxes", "Remove white margins"] {
+    h.get_by_label("Page 1").click();
+    h.run_steps(2);
+    h.get_by_label("Page 3").click_modifiers(egui::Modifiers::COMMAND);
+    h.run_steps(2);
+    for label in ["Set page boxes", "Remove white margins"] {
         h.get_by_label(label).click();
         h.run_steps(3);
     }
