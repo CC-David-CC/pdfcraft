@@ -77,35 +77,48 @@ fn clip(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
     (r[2] > r[0] && r[3] > r[1]).then_some(r)
 }
 
+fn boxes_of(doc: &Document, page: pdfcraft_cos::ObjRef, inherited: &pdfcraft_cos::Dict) -> [[f64; 4]; 5] {
+    let obj = doc.get(page);
+    let d = obj.as_dict().cloned().unwrap_or_default();
+    let own = |k: &[u8]| rect_of(d.get(k).or_else(|| inherited.get(k)), doc);
+    let media = own(b"MediaBox").unwrap_or([0.0, 0.0, 612.0, 792.0]);
+    let crop = own(b"CropBox").and_then(|c| clip(c, media)).unwrap_or(media);
+    let child = |k: &[u8]| rect_of(d.get(k), doc).and_then(|c| clip(c, media)).unwrap_or(crop);
+    [media, crop, child(b"BleedBox"), child(b"TrimBox"), child(b"ArtBox")]
+}
+
 /// The effective boxes of every page: media, crop, bleed, trim, art.
 pub fn page_boxes(doc: &Document) -> Result<Vec<[[f64; 4]; 5]>, OrganizeError> {
-    Ok(walk(doc)?
-        .iter()
-        .map(|(page, inherited)| {
-            let obj = doc.get(*page);
-            let d = obj.as_dict().cloned().unwrap_or_default();
-            let own = |k: &[u8]| rect_of(d.get(k).or_else(|| inherited.get(k)), doc);
-            let media = own(b"MediaBox").unwrap_or([0.0, 0.0, 612.0, 792.0]);
-            let crop = own(b"CropBox").and_then(|c| clip(c, media)).unwrap_or(media);
-            let child = |k: &[u8]| rect_of(d.get(k), doc).and_then(|c| clip(c, media)).unwrap_or(crop);
-            [media, crop, child(b"BleedBox"), child(b"TrimBox"), child(b"ArtBox")]
-        })
-        .collect())
+    Ok(walk(doc)?.iter().map(|(page, inherited)| boxes_of(doc, *page, inherited)).collect())
 }
 
 /// Set a box on `pages` (0-based). Margins apply to each page's own media box.
 pub fn set_page_box(doc: &mut Document, pages: &[usize], which: PageBox, spec: BoxSpec) -> Result<(), OrganizeError> {
-    let all = walk(doc)?;
-    check(pages, all.len())?;
-    let boxes = page_boxes(doc)?;
-    let bad = |m: &str| OrganizeError::InvalidBox(m.to_string());
+    // The media box can't be removed, even when there are no target pages.
     if which == PageBox::Media && spec == BoxSpec::Remove {
-        return Err(bad("the media box can't be removed"));
+        let all = walk(doc)?;
+        check(pages, all.len())?;
+        return Err(OrganizeError::InvalidBox("the media box can't be removed".into()));
     }
+    set_page_boxes(doc, which, pages.iter().map(|&page| (page, spec)))
+}
+
+/// Set individual CropBoxes in default user space in a single page-tree walk.
+pub fn set_crop_boxes(doc: &mut Document, boxes: &[(usize, [f64; 4])]) -> Result<(), OrganizeError> {
+    set_page_boxes(doc, PageBox::Crop, boxes.iter().map(|&(page, rect)| (page, BoxSpec::Rect(rect))))
+}
+
+fn set_page_boxes(doc: &mut Document, which: PageBox, specs: impl IntoIterator<Item = (usize, BoxSpec)>) -> Result<(), OrganizeError> {
+    let all = walk(doc)?;
+    let bad = |m: &str| OrganizeError::InvalidBox(m.to_string());
     // Validate every page first so a failure changes nothing.
     let mut plan = Vec::new();
-    for &i in pages {
-        let media = boxes[i][0];
+    for (i, spec) in specs {
+        let Some((page, inherited)) = all.get(i) else {
+            check(&[i], all.len())?;
+            return Err(OrganizeError::NoSuchPage(i));
+        };
+        let [media, ..] = boxes_of(doc, *page, inherited);
         let rect = match spec {
             BoxSpec::Remove => None,
             BoxSpec::Rect(r) => {
@@ -131,7 +144,7 @@ pub fn set_page_box(doc: &mut Document, pages: &[usize], which: PageBox, spec: B
                 return Err(bad(&format!("page {} would be smaller than a point", i + 1)));
             }
         }
-        plan.push((i, all[i].0, rect, media));
+        plan.push((i, *page, rect, media));
     }
     for &(_, page, rect, _) in &plan {
         doc.update_dict(page, |d| match rect {
@@ -141,12 +154,12 @@ pub fn set_page_box(doc: &mut Document, pages: &[usize], which: PageBox, spec: B
             }
         })?;
     }
-    if spec == BoxSpec::Remove && which == PageBox::Crop {
-        // An inherited crop box from an ancestor `/Pages` node would come back after removal:
-        // pin the page's media box explicitly only when an ancestor still supplies a valid CropBox.
+    if which == PageBox::Crop && plan.iter().any(|(_, _, rect, _)| rect.is_none()) {
+        // The page walk includes each page's own CropBox. After removal, pin MediaBox only
+        // where an ancestor still supplies a valid CropBox.
         let after = walk(doc)?;
-        for &(i, page, _, media) in &plan {
-            if after.get(i).and_then(|(_, inh)| rect_of(inh.get(b"CropBox"), doc)).is_some() {
+        for &(i, page, rect, media) in &plan {
+            if rect.is_none() && after.get(i).and_then(|(_, inherited)| rect_of(inherited.get(b"CropBox"), doc)).is_some() {
                 doc.update_dict(page, |d| d.set(b"CropBox".to_vec(), Object::Array(media.iter().map(|v| Object::Real(*v)).collect())))?;
             }
         }

@@ -14,6 +14,7 @@ impl crate::PdfCraftApp {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         let doc = self.active.and_then(|i| self.views.get(i)).map(|v| v.id.0);
         doc.hash(&mut hasher);
+        self.host_input_epoch().hash(&mut hasher);
         format!(
             "{:?}/{:?}/{:?}/{:?}/{:?}/{:?}",
             self.dialogs.open_dialogs().iter().map(|d| (d.id, d.key.as_deref())).collect::<Vec<_>>(),
@@ -69,6 +70,9 @@ impl crate::PdfCraftApp {
         json!({
             "side_panels": dock.clone(),
             "documents": docs,
+            "hostDocumentVersion": 1,
+            "hostOwnsDocuments": self.document_host.is_some(),
+            "hostDocumentState": self.cached_host_state(),
             "pending_opens": pending_opens,
             "active": active.map(|v| json!({
                 "doc": v.id.0,

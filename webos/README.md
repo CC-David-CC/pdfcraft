@@ -1,0 +1,109 @@
+# PdfCraft's WebOS document host
+
+This directory implements PdfCraft's WebOS document host. Actual local/hosted
+qualification, selected source pins and deployment status belong to the selecting
+WebOS assembly's PdfCraft report and general Craft integration guide. Source or
+build presence does not qualify every upstream tool.
+
+The maintained fork owns the native PDF engine/UI and this public adapter. The
+parent owns composition, selected submodule commits, whole-system tests and
+separately authorized deployment. Upstream-tracking `main` remains separate from
+the maintained `webos/...` branch.
+
+`mount(host)` synchronously returns an element and disposal function. Its `ready`
+promise represents actual native document adoption, including a password prompt
+or cancellation. Failed account reads keep their requested identity and Retry;
+they do not become successful blank documents.
+
+The host supplies explicit instance/session identity, validated account profile,
+shared file service, authorization, Desktop activation/New/Open/Close and an
+account-owned recovery journal. Its public `execute` validates the exact live
+instance/session/native document/account resource before native dispatch. Internal
+storage acknowledgements and pause/restore operations are not public document
+commands. Same-origin apps remain trusted code; repository boundaries provide no
+security sandbox.
+
+The PDF object graph stays native. `documentHost=1` routes document lifetime to
+Desktop; ordinary standalone builds retain native tabs. Hosted Save serializes a
+native prepared state, sends identified bytes over the same-origin WebOS bridge, and waits
+for account Storage confirmation. The host returns the canonical authorized path
+through `ui.documentHost`, with its exact native save ticket. A bare transport
+success or generic `saved` event cannot mark the hosted model saved. Newer edits
+and typing remain unsaved; a failed Save As leaves its original binding intact.
+Unknown outcomes retain the pending write and require verification/recovery,
+without blindly repeating an overwrite.
+
+Ordinary PDF edits retain incremental history. The existing deliberate full
+rewrite for page deletion, redaction and security changes is preserved. Save
+acknowledgement rebases matching undo states without restoring an older live
+graph over edits made during storage.
+
+Recovery version 1 contains native PDF bytes plus the current pending text/form
+edits, encoded for the shared Runtime journal. Capturing does not close the live
+editing box or rerun document-opening scripts. Encryption and the native
+password-field filtering are preserved; passwords and opaque save tokens never
+enter the recovery record. Recovery restores a document snapshot, not its full
+undo history or every unfinished tool workflow. An OCR review must be resolved
+before checkpointing/closing. Failed checkpoints remain visible and keep the
+previous committed draft.
+
+Preferences use the supplied account key without an unscoped `pdfcraft`/
+`printcraft` fallback. Hosted mode also clears inherited global egui widget memory
+and disables writing that global record. Account preference namespaces are not
+server synchronization or isolation from trusted same-origin code.
+
+## Development build
+
+Use the toolchain pinned in `webos/rust-toolchain.toml`, Trunk 0.21.14 and the locked
+wasm-bindgen version. Make locked dependencies available from the reviewed local
+bare providers before building; the build itself runs Cargo offline. Use one
+current compiler target directory outside all source repositories.
+
+Provide clean font and translation checkouts at `webos/craft-fonts.rev` and
+`craft-i18n.rev`. Prepare the source-manifest-pinned OCR inputs outside source
+using `cargo xtask models DIRECTORY`; their hashes, licence texts and generated
+attribution are checked before packaging. These are required runtime inputs, not
+old intermediate builds.
+
+```sh
+python3 webos/build.py \
+  --output "$PDFCRAFT_BROWSER_OUTPUT" \
+  --target-dir "$WEBOS_COMPILER_TARGET" \
+  --fonts "$CRAFT_FONTS_DIR" --translations "$CRAFT_I18N_DIR" \
+  --models "$PDFCRAFT_MODEL_INPUTS" \
+  --craft-libs-origin "$CRAFT_LIBS_LOCAL_ORIGIN" \
+  --egui-origin "$EGUI_LOCAL_ORIGIN" --jobs 2
+```
+
+The development build retains the complete native app/worker/font graph and
+required model inputs, without a release optimization pass. The output receipt
+identifies the exact reviewed source, tool versions, inputs and every public file
+hash. Building an artifact is separate from browser/account qualification.
+
+The parent Craft integration guide and running log record shared lessons and
+selected whole-system results. This application's transport tests use synthetic
+endpoints and do not establish PDF fidelity or account synchronization.
+
+Run the adapter/recovery boundary tests with Node's VM modules enabled:
+`node --experimental-vm-modules --test webos/tests/*.test.mjs`.
+
+
+## Integration with upstream 81a475e55
+
+The working fork reference was `192634ec71af14baee5f4582eb5bbbcdda27ea94`.
+The selecting WebOS reference `8d593a8bb46167ef4aa325e1e6d9cc2f58717a3f`
+used `53e5be96642ee1d7ea3d622d010a1b7ac02234a4`.
+
+| Fork commits | Current implementation |
+|---|---|
+| `1bca761ef`, `670f25726`, `a5b512846` | Upstream supplies standalone file intake, browser saves, preferences and navigation warnings. The Desktop mode owns document windows and account paths, migrates only the matching preference record, and returns the Storage result to the identified native save. An untouched starter is clean. |
+| `0fdb61abe`, `eb445d11e`, `16e5c9b69` | The packager uses source offsets for Trunk's inline module, copies declared licence documents and records build provenance. |
+| `4cbecb35c`, `53e5be966` | Upstream supplies the current PDF graph, script-aware save, password filtering and undo history. A prepared save records the editing generation and saved base. Acknowledgement rebases matching states and retains subsequent editing. |
+| `bbefc6cbd`, `1eab1a032`, `c3f655e95` | The wrapper retains distinct temporary-workspace labels, the narrow reader, compact status footer, and PDF extension completion. |
+| `0d90fb15e` | Upstream supplies Set Page Boxes, physical margin units and page range handling. Remove white margins measures visible content per selected page and applies the crop in one undo step through the same editing engine. |
+| `192634ec7` | Upstream supplies catalog loading, the shared UI font stack and native Simplified Chinese fonts. Browser builds add the licensed catalog-sized UI subset outside the PDF font registry. |
+| `34c5920fe`, `47c5e6a66` | Deployment and device qualification remain with the selecting parent. The historical phone check applies to its original build. |
+
+The separate Slovak rollout pairs PdfCraft `902a35042ebf18c7f9ad33fe091524fc140e40f6`
+with shared craft-i18n `9349b199f050627bc08522a4aa2d646291f30c15`.
+This integration uses upstream's catalog revision in `craft-i18n.rev`.

@@ -155,16 +155,19 @@ fn paint_preview(cx: &craft::ui::primitives::ContentPainterCx<'_>, rect: Rect, m
 
 /// The rows of the dialog for a document of `count` pages with `current` on screen; `media` is the current page's
 /// media box and `page_unit` its `/UserUnit`.
-fn params(count: usize, current: usize, media: Option<[f64; 4]>, page_unit: f64) -> Vec<Param> {
+fn params(selection: bool, count: usize, current: usize, media: Option<[f64; 4]>, page_unit: f64) -> Vec<Param> {
     let boxes = BOXES.iter().map(|(_, id, name)| (id.to_string(), (*name).into())).collect();
     let units: Vec<NumberUnit> = Unit::ALL.iter().map(|u| NumberUnit::new(unit_id(*u), unit_kind(*u), u.label(), 1.0 / u.per_point())).collect();
     let unit_choices = Unit::ALL.iter().map(|u| (unit_id(*u).to_string(), u.label().into())).collect();
     let mut rows = vec![
-        Param::new("box", tl!("Box"), ParamKind::choice(boxes, Some("crop".to_string()))),
-        Param::new("unit", tl!("Units"), ParamKind::choice(unit_choices, Some(unit_id(Unit::Inches).to_string()))),
+        Param::new("auto_crop", tl!("Remove white margins"), ParamKind::bool(false)),
+        Param::new("box", tl!("Box"), ParamKind::choice(boxes, Some("crop".to_string()))).enabled_when("auto_crop", false),
+        Param::new("unit", tl!("Units"), ParamKind::choice(unit_choices, Some(unit_id(Unit::Inches).to_string()))).enabled_when("auto_crop", false),
     ];
     for (label, key) in [(tl!("Top"), "top"), (tl!("Bottom"), "bottom"), (tl!("Left"), "left"), (tl!("Right"), "right")] {
-        rows.push(Param::number_in_units(key, label, 0.0, 1.0, 3, "unit", units.clone()).bounds(Some(0.0), Some(10_000.0)));
+        rows.push(
+            Param::number_in_units(key, label, 0.0, 1.0, 3, "unit", units.clone()).bounds(Some(0.0), Some(10_000.0)).enabled_when("auto_crop", false),
+        );
     }
     rows.push(
         Param::custom("zero", "", |ui, fields, _| {
@@ -177,9 +180,16 @@ fn params(count: usize, current: usize, media: Option<[f64; 4]>, page_unit: f64)
             out.response.clone()
         })
         .full_width()
-        .companions(MARGIN_KEYS),
+        .companions(MARGIN_KEYS)
+        .enabled_when("auto_crop", false),
     );
-    rows.push(PageRangeOptions::param("range", tl!("Pages"), count, current, PageRangeChoices::CurrentFromTo));
+    rows.push(PageRangeOptions::param(
+        "range",
+        tl!("Pages"),
+        count,
+        current,
+        if selection { PageRangeChoices::Selection } else { PageRangeChoices::CurrentFromTo },
+    ));
     if let Some(media) = media {
         let label = crate::i18n::fmt(tl!("Page {label}"), &[("label", &(current + 1).to_string())]);
         let aspect =
@@ -191,7 +201,8 @@ fn params(count: usize, current: usize, media: Option<[f64; 4]>, page_unit: f64)
                     .extent(PictureSize::Sample(ThumbSize::Large))
                     .show(ui)
             })
-            .full_width(),
+            .full_width()
+            .visible_when("auto_crop", false),
         );
     }
     rows
@@ -207,6 +218,7 @@ impl PdfCraftApp {
         let count = boxes.len().max(1);
         let page = boxes.get(current).copied();
         let page_unit = doc.page_user_unit(current);
+        let selection = self.views[i].organize && !self.views[i].selected.items.is_empty();
         let d = &mut self.boxes_draft;
         // Opening the dialog starts in the unit chosen in Preferences.
         d.unit = self.units;
@@ -216,8 +228,13 @@ impl PdfCraftApp {
         d.seeded = Some((current, d.which));
         if current_only {
             d.range.scope = PageScope::Current;
+        } else if selection {
+            d.range.scope = PageScope::Selection;
+        } else if d.range.scope == PageScope::Selection {
+            d.range.scope = PageScope::All;
         }
         let mut fields = DialogFields::new();
+        fields.set("auto_crop", false);
         fields.set("box", BOXES.iter().find(|(b, ..)| *b == d.which).map_or("crop", |(_, id, _)| *id));
         fields.set("unit", unit_id(d.unit));
         for (key, v) in MARGIN_KEYS.iter().zip(d.margins) {
@@ -226,7 +243,7 @@ impl PdfCraftApp {
         fields.set("range", PageRangeOptions::field_value(&d.range));
         let media = page.map(|b| b[0]);
         let dialog = HostedParamDialog::new(ctx, KEY, fields, move |fields| {
-            ParamDialog::new(KEY, tl!("Set Page Boxes"), params(count, current, media, page_unit)).values(Bind::bound(fields))
+            ParamDialog::new(KEY, tl!("Set Page Boxes"), params(selection, count, current, media, page_unit)).values(Bind::bound(fields))
         });
         crate::dialogs::host::open(self, dialog);
     }
@@ -250,7 +267,20 @@ impl PdfCraftApp {
         if let Some(range) = PageRangeOptions::value(f, "range") {
             d.range = range;
         }
-        let pages = d.range.pages(count, current, &[]);
+        let selection: Vec<_> = self.views[i].selected.items.iter().copied().collect();
+        let pages = d.range.pages(count, current, &selection);
+        if f.bool("auto_crop") == Some(true) {
+            if let Some(doc) = self.session.get(id) {
+                match doc.white_margin_crop_edit(&pages) {
+                    Ok(Some(edit)) => {
+                        self.apply_edit(ctx, edit);
+                    }
+                    Ok(None) => self.notify_tr("No white margins to remove"),
+                    Err(e) => self.notify_error(e.to_string()),
+                }
+            }
+            return;
+        }
         let edit = d.edit(pages, &user_units);
         d.seeded = None;
         self.apply_edit(ctx, edit);

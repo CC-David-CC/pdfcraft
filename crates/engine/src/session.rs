@@ -19,7 +19,9 @@ use crate::{
     xfa_sync_datasets,
 };
 
+mod acknowledged_save;
 mod editing;
+pub use acknowledged_save::PreparedSave;
 mod files;
 mod save;
 mod view;

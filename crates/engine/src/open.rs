@@ -376,6 +376,8 @@ impl Session {
             e.cos.note_repair(line);
         }
         Document {
+            incarnation: Arc::new(()),
+            save_epoch: 0,
             id: DocId(0),
             name,
             path,

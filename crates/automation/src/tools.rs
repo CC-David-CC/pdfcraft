@@ -1230,7 +1230,7 @@ pub fn tools() -> Vec<ToolDef> {
         t(
             "page_set_box",
             "Set page boxes / crop",
-            "Set a page box (crop by default; also trim, bleed, art, media) on pages: either margins from the media box [left, bottom, right, top] in default user-space units of the unrotated page (not points when the page has /UserUnit), or an absolute rect in points from the top-left of the displayed page. Omit both to reset the box to its default. Undoable.",
+            "Set a page box (crop by default; also trim, bleed, art, media) on pages: either margins from the media box [left, bottom, right, top] in default user-space units of the unrotated page (not points when the page has /UserUnit), or an absolute rect in points from the top-left of the displayed page. Use remove_white_margins to fit a CropBox to each page’s visible content, leaving blank pages alone. Omit all three options to reset the box to its default. Undoable.",
         )
         .cmd("page.boxes")
         .with(schema(
@@ -1238,6 +1238,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "doc": doc(),
                 "pages": pages("to change (default: all)"),
                 "box": { "type": "string", "enum": ["crop", "trim", "bleed", "art", "media"] },
+                "remove_white_margins": { "type": "boolean", "description": "Fit each CropBox to visible content (exclusive with margins and rect)" },
                 "margins": { "type": "array", "items": { "type": "number", "minimum": 0 }, "minItems": 4, "maxItems": 4 },
                 "rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
             }),

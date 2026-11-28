@@ -18,6 +18,9 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 
+#[path = "build/web_hans.rs"]
+mod web_hans;
+
 fn main() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contributors");
     let json = read(&dir.join("contributors.json"), "the About window shows no contributors", |t| {
@@ -29,6 +32,11 @@ fn main() {
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join("credits.rs");
     if let Err(e) = std::fs::write(&out, generate(&json, &people)) {
         println!("cargo::warning=writing {}: {e}", out.display());
+    }
+    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32")
+        && let Err(e) = web_hans::write(&out.with_file_name("web-hans.ttf"))
+    {
+        println!("cargo::error=building the browser Simplified Chinese UI fallback: {e}");
     }
     let out = out.with_file_name("craft_i18n.rs");
     if let Err(e) = std::fs::write(&out, craft_i18n()) {

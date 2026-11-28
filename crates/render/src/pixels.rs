@@ -62,6 +62,27 @@ impl std::fmt::Debug for Pixels {
     }
 }
 
+/// Bounds of matching pixels in a row-major RGBA8 image, with exclusive right and bottom edges.
+pub fn pixel_bounds(width: usize, height: usize, rgba: &[u8], matches: impl Fn(&[u8; 4]) -> bool) -> Option<[usize; 4]> {
+    let stride = width.checked_mul(4)?;
+    let rgba = rgba.get(..stride.checked_mul(height)?)?;
+    if stride == 0 {
+        return None;
+    }
+    let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
+    for (y, row) in rgba.chunks_exact(stride).enumerate() {
+        let mut pixels = row.as_chunks::<4>().0.iter();
+        if let Some(first) = pixels.position(&matches) {
+            let end = pixels.rposition(&matches).map_or(first + 1, |last| first + last + 2);
+            left = left.min(first);
+            right = right.max(end);
+            top = top.min(y);
+            bottom = y + 1;
+        }
+    }
+    (right > 0).then_some([left, top, right, bottom])
+}
+
 /// Observe the real allocator boundary without allocating a large raster in tests.
 #[cfg(test)]
 pub(crate) mod allocation_probe {

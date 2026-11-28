@@ -285,10 +285,30 @@ pub fn open() -> Store {
         };
         craft::settings::OpenOptions::new(location).legacy(legacy_files())
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Store::open_with(options).0
+    }
     #[cfg(target_arch = "wasm32")]
-    let options = craft::settings::OpenOptions::new(craft::settings::Location::Dir(PathBuf::from(PdfCraftSettings::APP_ID)))
+    {
+        open_browser(Some(PdfCraftSettings::APP_ID), None, true)
+    }
+}
+
+/// Read the typed browser store, migrating the matching prior eframe record on first use.
+#[cfg(target_arch = "wasm32")]
+pub fn open_browser(key: Option<&str>, storage: Option<&dyn eframe::Storage>, standalone: bool) -> Store {
+    let Some(key) = key else { return Store::open(craft::settings::Location::Memory).0 };
+    let options = craft::settings::OpenOptions::new(craft::settings::Location::Dir(PathBuf::from(key)))
         .files(std::sync::Arc::new(craft::settings::LocalStorageFiles::new(4 << 20)));
-    Store::open_with(options).0
+    let (mut store, report) = Store::open_with(options);
+    if report.source == craft::settings::Source::Defaults
+        && !report.has_problems()
+        && let Some(json) = storage.and_then(|s| s.get_string(key).or_else(|| standalone.then(|| s.get_string("printcraft")).flatten()))
+    {
+        store.set(import_json(&json).0);
+    }
+    store
 }
 
 /// The OCR Verify screen's user dictionary folder: the portable data folder's, else the

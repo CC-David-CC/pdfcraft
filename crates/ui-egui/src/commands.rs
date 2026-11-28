@@ -367,6 +367,12 @@ impl PdfCraftApp {
     }
 
     fn execute_unguarded(&mut self, ctx: &egui::Context, id: &str) -> bool {
+        if self.host_paused() {
+            return false;
+        }
+        if id == "create.blank" && self.route_desktop("file.new", serde_json::json!({})) {
+            return true;
+        }
         // Paste is the framework's clipboard command, not a registered one: the pages take what
         // the clipboard holds (objects, a picture or comment text).
         if id == crate::menus::PASTE {

@@ -663,6 +663,14 @@ impl PdfCraftApp {
         let ends = doc.revision_ends();
         if let Some(&end) = n.checked_sub(1).and_then(|k| ends.get(k)) {
             let end = end.min(doc.bytes.len());
+            if self.host_routes_documents() {
+                let name = format!("{} (revision {n}).pdf", Self::file_stem(&doc.name));
+                let bytes = doc.bytes[..end].to_vec();
+                if let Err(error) = self.forward_host_import(&name, &bytes) {
+                    self.notify(error);
+                }
+                return;
+            }
             if let Some(index) = self.find_snapshot(SnapshotKind::Revision, &doc.name, &doc.bytes[..end]) {
                 self.active = Some(index);
                 return;
@@ -721,6 +729,12 @@ impl PdfCraftApp {
         let from = doc.name.clone();
         let bytes = doc.bytes[..end].to_vec();
         let name = format!("{} (signed version)", Self::file_stem(&from));
+        if self.host_routes_documents() {
+            if let Err(error) = self.forward_host_import(&format!("{name}.pdf"), &bytes) {
+                self.notify(error);
+            }
+            return;
+        }
         match self.session.open(format!("{name}.pdf"), None, std::sync::Arc::new(bytes), doc.password.clone().as_deref()) {
             Ok(new) => {
                 // The reading-colours preference is app-wide: the newly opened copy starts with it.

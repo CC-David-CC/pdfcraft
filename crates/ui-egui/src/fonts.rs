@@ -78,6 +78,22 @@ pub fn ui_fonts(lang: Lang) -> UiFonts<'static> {
         .languages(&codes)
         .ui_language(lang.code())
         .cjk_rows(CjkRows::Grow);
+    #[cfg(target_arch = "wasm32")]
+    let fonts = {
+        let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/web-hans.ttf"));
+        if bytes.is_empty() {
+            fonts
+        } else {
+            fonts.craft_faces(&[pdfcraft_fonts::EmbeddedFace {
+                family: "LXGW WenKai Lite UI",
+                style: "Regular",
+                scripts: &["Hans"],
+                index: 0,
+                bytes,
+                role: Some("ui"),
+            }])
+        }
+    };
     let fonts = match os_locale() {
         Some(locale) => fonts.os_locale(&locale),
         None => fonts,

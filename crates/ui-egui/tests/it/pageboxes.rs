@@ -15,12 +15,16 @@ trailer << /Root 1 0 R >>
 %%EOF";
 
 fn harness() -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+    harness_with(FIXTURE)
+}
+
+fn harness_with(bytes: &'static [u8]) -> Harness<'static, PdfCraftApp> {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
             let mut app = crate::control::new_app();
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
-            app.open_bytes(&egui::Context::default(), "doc.pdf", None, FIXTURE.to_vec()).unwrap();
+            app.open_bytes(&egui::Context::default(), "doc.pdf", None, bytes.to_vec()).unwrap();
             app.set_option(&egui::Context::default(), "left", "closed").unwrap();
             app.set_option(&egui::Context::default(), "zoom", "150").unwrap();
             app
@@ -137,4 +141,45 @@ fn the_crop_tool_leaves_the_page_grid_so_a_page_can_be_cropped() {
     let (w, hh) = size(&h, 0);
     assert!((w - 150.0).abs() < 2.0 && (hh - 200.0).abs() < 2.0, "{w}×{hh}");
     assert_eq!(size(&h, 1), (300.0, 400.0));
+}
+
+#[test]
+fn remove_white_margins_uses_the_organize_selection_and_one_undo() {
+    let mut h = harness_with(
+        b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 300 400] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /Contents 6 0 R >> endobj
+4 0 obj << /Type /Page /Parent 2 0 R /Contents 6 0 R >> endobj
+5 0 obj << /Type /Page /Parent 2 0 R /Contents 6 0 R >> endobj
+6 0 obj << /Length 18 >> stream
+40 60 180 200 re f
+endstream endobj
+trailer << /Root 1 0 R >>
+%%EOF",
+    );
+    h.set_option("left", "open").unwrap();
+    assert!(h.execute("page.organize"));
+    h.run_steps(3);
+    for label in ["Select page 1", "Select page 3", "Set page boxes", "Remove white margins"] {
+        h.get_by_label(label).click();
+        h.run_steps(3);
+    }
+    h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Selected pages").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].selected.items.iter().copied().collect::<Vec<_>>(), [0, 2]);
+    for p in [0, 2] {
+        let (w, height) = size(&h, p);
+        assert!((180.0..182.0).contains(&w) && (200.0..202.0).contains(&height), "{w}×{height}");
+    }
+    assert_eq!(size(&h, 1), (300.0, 400.0));
+    assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().can_undo(), Some("Remove white margins"));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(3);
+    for p in 0..3 {
+        assert_eq!(size(&h, p), (300.0, 400.0));
+    }
+    assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().can_undo(), None);
 }

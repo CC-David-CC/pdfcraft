@@ -160,6 +160,26 @@ impl PdfCraftApp {
         // anyone who can write the recovery folder can name any file there (#3923). An email
         // attachment's temporary copy asks too: that is the flow's own rule.
         let target = if not_delivered || unredacted || self.recovered_paths.contains(&id) { SaveTarget::As } else { target };
+        if self.document_host.is_some() {
+            if target == SaveTarget::Copy {
+                self.notify_tr("Use Save As to keep a separate account PDF.");
+                failed(self, ctx);
+                return false;
+            }
+            if !self.flatten_fill_sign_for_save(ctx, id) {
+                failed(self, ctx);
+                return false;
+            }
+            self.run_document_actions(ctx, id, pdfcraft_engine::js::DocumentScriptEvent::WillSave);
+            let mut failed = Some(Box::new(failed) as crate::document_host::HostSaveThen);
+            if let Err(error) = self.begin_host_save(id, &name, target, Box::new(after), &mut failed) {
+                self.notify_fmt("Couldn't save {name}: {e}", &[("name", &name), ("e", &error)]);
+                if let Some(failed) = failed {
+                    failed(self, ctx);
+                }
+            }
+            return false;
+        }
         let pending = PendingSave {
             key: id,
             after: Some(Box::new(after)),

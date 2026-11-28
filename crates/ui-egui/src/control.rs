@@ -118,6 +118,14 @@ impl PdfCraftApp {
     /// The reply to one request: the framework's methods, then the app's.
     fn answer(&mut self, ctx: &egui::Context, req: &ControlRequest) -> Reply {
         let (method, params) = (req.method.as_str(), &req.params);
+        if method == "ui.documentHost" {
+            let result = self.host_control(ctx, params);
+            self.sync_document_host();
+            return Reply::from_result(result);
+        }
+        if self.host_paused() && !matches!(method, "ui.state" | "ui.inspect") {
+            return Reply::from_result(Err("the desktop is ending this session".into()));
+        }
         let host = WindowHost::of(ctx);
         if let Some(queued) = input_method(method, params, &host, ViewportId::ROOT, &|_, _| None) {
             return match queued {
