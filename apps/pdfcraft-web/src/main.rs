@@ -106,6 +106,7 @@ fn main() {
                     // channel keeps the accessibility tree of every frame.
                     if query_param("control").is_some() {
                         let (requests, receiver) = std::sync::mpsc::channel();
+                        craft::ui::runtime::windows::WindowHost::of(&cc.egui_ctx).keep_access_tree();
                         app.attach_control(craft::automation::ControlChannel::new(receiver));
                         api::install(requests, cc.egui_ctx.clone());
                     }
