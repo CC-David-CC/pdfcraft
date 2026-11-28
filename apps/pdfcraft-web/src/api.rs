@@ -62,7 +62,7 @@ mod web {
     /// Put `window.pdfcraft` on the page, sending its calls to the app on `requests` (the app
     /// holds the other end, `attach_control`). An existing `window.pdfcraft` keeps the functions
     /// it already has.
-    pub fn install(requests: Sender<ControlRequest>) {
+    pub fn install(requests: Sender<ControlRequest>, ctx: egui::Context) {
         let request: Request = Rc::new(move |method, params| {
             let params = if method == "ui.command" { command_params(params) } else { params };
             let (control, replies) = ControlRequest::new(method, params);
@@ -70,7 +70,11 @@ mod web {
             let dispatch = control.dispatch.clone();
             // A send that fails drops the request with its reply sender, so `wait` ends at once
             // with "the app dropped the request".
-            let _ = requests.send(control);
+            if requests.send(control).is_ok() {
+                // The editor sleeps between frames. A host acknowledgement can arrive
+                // after the last user event, so wake the frame that drains the queue.
+                ctx.request_repaint();
+            }
             Box::pin(wait(replies, dispatch))
         });
         if let Err(e) = Rc::new(PageApi::new(APP, methods(), request)).install() {

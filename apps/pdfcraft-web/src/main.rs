@@ -107,7 +107,7 @@ fn main() {
                     if query_param("control").is_some() {
                         let (requests, receiver) = std::sync::mpsc::channel();
                         app.attach_control(craft::automation::ControlChannel::new(receiver));
-                        api::install(requests);
+                        api::install(requests, cc.egui_ctx.clone());
                     }
                     Ok(Box::new(app))
                 }),
