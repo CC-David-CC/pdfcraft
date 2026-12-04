@@ -375,7 +375,8 @@ impl PdfCraftApp {
         )];
         sign.extend(list(SIGN, &mut used));
         let window = list(WINDOW, &mut used);
-        let mut help = list(HELP, &mut used);
+        let help_items: &[&str] = if self.document_host.is_some() { &["help.shortcuts", SEP, "help.about"] } else { HELP };
+        let mut help = list(help_items, &mut used);
         let mut view = vec![
             Node::submenu(tl!("Zoom"), list(ZOOM, &mut used)),
             Node::submenu(tl!("Rotate view"), list(&[ROTATE_CW, ROTATE_CCW], &mut used)),
@@ -598,6 +599,20 @@ mod tests {
 
     fn item<'b>(bar: &'b MenuBar, command: &CommandRef) -> &'b Item {
         bar.find(command).unwrap_or_else(|| panic!("{} is in the menus", command.key()))
+    }
+
+    #[test]
+    fn hosted_help_keeps_shortcuts_and_credits() {
+        let (mut app, ctx) = app(&[]);
+        app.enable_document_host(&ctx, Box::new(|_| Ok(())), Box::new(|_| Ok(())), Box::new(|_| ())).unwrap();
+        let bar = linux(&app, &ctx);
+        for id in ["help.shortcuts", "help.about"] {
+            assert!(bar.find(&CommandRef::new(id)).is_some());
+        }
+        assert!(bar.find(&CommandRef::new("help.check_updates")).is_none());
+        for link in pdfcraft_engine::links::LINKS {
+            assert!(bar.find(&CommandRef::new(link.command)).is_none(), "{}", link.command);
+        }
     }
 
     #[test]
