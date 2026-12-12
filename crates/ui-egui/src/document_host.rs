@@ -547,7 +547,7 @@ mod tests {
         let ctx = egui::Context::default();
         PdfCraftApp::install_runtime(&ctx);
         let mut app = PdfCraftApp::for_unit_tests();
-        app.enable_document_host(
+        let enabled = app.enable_document_host(
             &ctx,
             Box::new(move |r| {
                 save.borrow_mut().push(json!({"id":r.id,"document":r.document,"revision":r.revision,"saveAs":r.save_as,"bytes":r.bytes.len()}));
@@ -558,8 +558,8 @@ mod tests {
                 Ok(())
             }),
             Box::new(|_| {}),
-        )
-        .expect("initialize document host for save tests");
+        );
+        assert!(enabled.is_ok(), "initialize document host for save tests: {enabled:?}");
         (ctx, app, calls)
     }
 

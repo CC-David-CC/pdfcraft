@@ -193,7 +193,8 @@ const DIALOG_SIZE: egui::Vec2 = vec2(560.0, 860.0);
 const DIALOG_LEAST: egui::Vec2 = vec2(420.0, 640.0);
 
 /// The least height of the preview: under it the dialog's body scrolls instead.
-const PREVIEW_LEAST: f32 = 92.0;
+const PREVIEW_LEAST: f32 = 120.0;
+const COMPACT_PREVIEW: f32 = 92.0;
 
 /// Where the dialog's body ends on screen, as the footer of the last pass found it: the top of the footer's content
 /// less the section gap the dialog keeps above it. Kept in the context's memory under the dialog's layer, so the
@@ -226,10 +227,11 @@ fn body_end_moved(before: Option<f32>, end: f32) -> bool {
     before.is_none_or(|before| (before - end).abs() >= 0.5)
 }
 
-/// The preview's slot: `width` wide and as tall as the body has `left` under the fields, at least `PREVIEW_LEAST`.
+/// The preview's slot: `width` wide and as tall as the body has `left` under the fields, with the larger minimum in a scrolling body.
 /// The painter fits the page inside it.
-fn preview_slot(width: f32, left: f32) -> ThumbAspect {
-    let height = if left.is_finite() { left.max(PREVIEW_LEAST) } else { PREVIEW_LEAST };
+fn preview_slot(width: f32, left: f32, scrolling: bool) -> ThumbAspect {
+    let floor = if scrolling { PREVIEW_LEAST } else { COMPACT_PREVIEW };
+    let height = if left.is_finite() { left.max(floor) } else { floor };
     // Down to whole points, so a slot that starts between pixels doesn't run past the body's end and scroll it.
     let side = |v: f32| if v.is_finite() { v.floor().clamp(1.0, 65535.0) as u16 } else { 1 };
     ThumbAspect::new(side(width), side(height))
@@ -286,7 +288,9 @@ fn params(selection: bool, count: usize, current: usize, media: Option<[f64; 4]>
                         // of the last pass found the body's end.
                         let end = ui.ctx().data(|d| d.get_temp::<f32>(body_end_id(ui.layer_id())));
                         let left = end.map_or(f32::INFINITY, |end| end - ui.cursor().top());
-                        let aspect = preview_slot(ui.available_width(), left);
+                        // When the window already forces the body to scroll, keep the larger preview.
+                        let scrolling = ui.ctx().content_rect().height() < DIALOG_LEAST.y;
+                        let aspect = preview_slot(ui.available_width(), left, scrolling);
                         Picture::painter(label.clone(), aspect, move |cx, rect| paint_preview(cx, rect, media, margins, page_unit))
                             .extent(PictureSize::Fill)
                             .show(ui);

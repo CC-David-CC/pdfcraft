@@ -526,7 +526,7 @@ trailer << /Root 1 0 R >>
     h.run_steps(2);
     h.get_by_label("OK").click();
     h.run_steps(3);
-    assert_eq!(h.state().views[0].selected.items.iter().copied().collect::<Vec<_>>(), [0, 2]);
+    assert_eq!(h.state().views[0].selected.items.as_slice(), [0, 2]);
     for p in [0, 2] {
         let (w, height) = size(&h, p);
         assert!((180.0..182.0).contains(&w) && (200.0..202.0).contains(&height), "{w}×{height}");

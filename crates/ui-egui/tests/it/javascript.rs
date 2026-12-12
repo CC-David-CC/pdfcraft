@@ -70,7 +70,7 @@ fn console_runs_scripts_against_the_document() {
     h.run_steps(2);
     assert_eq!(value(&h, "greeting"), ["typed"]);
     let log = h.state().js_console.log.clone();
-    assert!(log.contains(&"2".to_string()) && log.contains(&"42".to_string()), "{log:?}");
+    assert!(log.iter().any(|line| line == "2") && log.iter().any(|line| line == "42"), "{log:?}");
     h.state_mut().js_console.input = "throw new Error('boom')".into();
     h.run_steps(4);
     h.get_by_label("Run").click();

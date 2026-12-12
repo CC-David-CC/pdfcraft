@@ -279,7 +279,7 @@ fn placing_moving_editing_and_deleting_a_field() {
     h.run_steps(2);
     h.get_by_label("OK").click();
     h.run_steps(3);
-    assert!(names(&h).contains(&"email".to_string()));
+    assert!(names(&h).iter().any(|name| name == "email"));
     {
         let s = h.state();
         let doc = s.session.get(s.views[0].id).unwrap();
@@ -603,7 +603,7 @@ fn renaming_a_field_says_how_many_calculations_now_use_the_new_name() {
     assert_eq!(after.len(), shown.len() + 1, "one new card: {after:?}");
     assert_eq!(after.last().map(String::as_str), Some("1 calculation now uses the new name."));
     rename(&mut h, "city", "town");
-    assert!(names(&h).contains(&"town".to_string()));
+    assert!(names(&h).iter().any(|name| name == "town"));
     // Cards shown earlier may have timed out since; none is new.
     let now = notices(&h);
     let count = |cards: &[String], card: &String| cards.iter().filter(|c| *c == card).count();
@@ -614,7 +614,7 @@ fn renaming_a_field_says_how_many_calculations_now_use_the_new_name() {
     h.execute("edit.undo");
     h.execute("edit.undo");
     h.run_steps(2);
-    assert!(names(&h).contains(&"name".to_string()));
+    assert!(names(&h).iter().any(|name| name == "name"));
     assert_eq!(calculation(&h), Calculate::Notation("name * 2".into()), "undone with the rename");
 }
 
