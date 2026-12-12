@@ -432,6 +432,8 @@ impl PdfCraftApp {
             host_save: None,
             host_dirty: None,
             os_events: None,
+            document_host: None,
+            browser_hosted: false,
             close_guard: None,
             close_guard_dialog: None,
             props_session: None,
@@ -772,6 +774,10 @@ impl PdfCraftApp {
 }
 
 impl eframe::App for PdfCraftApp {
+    fn persist_egui_memory(&self) -> bool {
+        !self.browser_hosted && self.document_host.is_none()
+    }
+
     /// The runtime's fired commands and this frame's root values, before egui reads the input.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         // The commands the keys and clicks an agent queued fire here, held to its folders.
@@ -805,15 +811,27 @@ impl eframe::App for PdfCraftApp {
     /// Last-resort guard (app-agents.md rule 13, #3914): a panic in a frame is reported and the app, with
     /// every open tab, keeps running; see `frame_guard`.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.host_paused() {
+            self.control_logic(ctx);
+            return;
+        }
         self.begin_logic();
         #[cfg(not(target_arch = "wasm32"))]
         self.update_logic(ctx);
         let scope = self.agent_scope();
         crate::agent_scope::confine(scope.as_ref(), || self.guarded_frame(ctx, |app| app.logic_unguarded(ctx)));
-        self.run_close_path(ctx);
+        if !self.host_paused() {
+            self.run_close_path(ctx);
+        }
+        self.sync_document_host();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if self.host_paused() {
+            ui.label(tl!("The desktop is ending this session."));
+            self.control_ui_pass(ui.ctx());
+            return;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         embed::before_ui(ui.ctx(), frame);
         #[cfg(target_os = "macos")]
@@ -882,6 +900,9 @@ impl PdfCraftApp {
         }
         self.script_tick(ctx);
         self.control_logic(ctx);
+        if self.host_paused() {
+            return;
+        }
         self.autosave_tick(ctx, web_time::Instant::now());
         // Reload documents whose files a build rewrote (#431).
         #[cfg(not(target_arch = "wasm32"))]
@@ -895,7 +916,7 @@ impl PdfCraftApp {
         }
         // The browser asks before a reload or a tab close loses that work.
         #[cfg(target_arch = "wasm32")]
-        craft::quit::web::hold_leave(self.work_at_risk());
+        craft::quit::web::hold_leave(self.document_host.is_none() && self.work_at_risk());
         self.poll_print();
         // Scrolling and group-drag previews are transient: never resume after changing tabs,
         // opening a modal/palette, or returning to a window that lost focus.

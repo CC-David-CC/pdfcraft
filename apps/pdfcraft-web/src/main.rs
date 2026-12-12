@@ -22,8 +22,18 @@ fn main() {
                 canvas,
                 options,
                 Box::new(|cc| {
-                    // `settings::open()` is a store over `craft::settings::LocalStorageFiles` on wasm32, with the former PrintCraft key migrated.
-                    let settings = pdfcraft_ui_egui::settings::open();
+                    let document_host = query_param("documentHost").as_deref() == Some("1");
+                    let hosted = document_host
+                        || query_param("host").as_deref() == Some("parent")
+                        || app_canvas().is_some_and(|canvas| canvas.get_attribute("data-host").as_deref() == Some("page"));
+                    let key = preference_key(hosted, query_param("hostProfile").as_deref());
+                    if document_host && key.is_none() {
+                        return Err(std::io::Error::other("a scoped account profile is required for document hosting").into());
+                    }
+                    if hosted {
+                        cc.egui_ctx.memory_mut(|memory| *memory = Default::default());
+                    }
+                    let settings = pdfcraft_ui_egui::settings::open_browser(key.as_deref(), cc.storage, !hosted);
                     install_runtime(cc, startup_lang(settings.get().behavior.language.as_deref()))?;
                     let ctx = cc.egui_ctx.clone();
                     let wake = craft::host::Wake::new(move || ctx.request_repaint());
@@ -54,6 +64,7 @@ fn main() {
                     app.build_date = option_env!("PDFCRAFT_BUILD_DATE").map(str::to_owned);
                     // The web host always draws with eframe's WebGL (glow) renderer.
                     app.renderer = Some("WebGL (glow)".to_owned());
+                    app.browser_hosted = hosted;
                     app.apply_settings(&settings.get());
                     app.attach_settings(settings);
                     // `?embedded`: hide external community links when framed without `allow-popups` (#2490).
@@ -61,7 +72,7 @@ fn main() {
                         app.embedded = true;
                     }
                     // `?file=<url>` opens a PDF from a URL (same-origin or CORS-enabled).
-                    if let Some(url) = query_param("file") {
+                    if let Some(url) = query_param("file").filter(|_| !document_host) {
                         let opens = opens.clone();
                         let ctx = cc.egui_ctx.clone();
                         wasm_bindgen_futures::spawn_local(async move {
@@ -92,10 +103,16 @@ fn main() {
                         {
                             app.comment_prefs.author = author.chars().take(200).collect();
                         }
-                        bridge.listen(opens.clone());
-                        app.host_save = Some(bridge.save_fn());
+                        if document_host {
+                            bridge.configure_document_host(&cc.egui_ctx, &mut app).map_err(std::io::Error::other)?;
+                        } else {
+                            bridge.listen(opens.clone());
+                            app.host_save = Some(bridge.save_fn());
+                        }
                         app.host_dirty = Some(bridge.dirty_fn());
                         bridge.post_ready();
+                    } else if document_host {
+                        return Err(std::io::Error::other("document hosting requires a verified same-origin host").into());
                     } else if query_param("host").as_deref() == Some("parent") {
                         eframe::web_sys::console::warn_1(
                             &"PdfCraft: ?host=parent needs a framing page on the same origin; saves download instead".into(),
@@ -105,6 +122,7 @@ fn main() {
                     // channel keeps the accessibility tree of every frame.
                     if query_param("control").is_some() {
                         let (requests, receiver) = std::sync::mpsc::channel();
+                        craft::ui::runtime::windows::WindowHost::of(&cc.egui_ctx).keep_access_tree();
                         app.attach_control(craft::automation::ControlChannel::new(receiver));
                         api::install(requests, wake);
                     }
@@ -214,6 +232,7 @@ mod host {
     #[derive(Clone)]
     pub struct Bridge {
         host: Rc<Host>,
+        canvas: web_sys::EventTarget,
     }
 
     impl Bridge {
@@ -222,7 +241,52 @@ mod host {
         /// another origin (messages only go to this origin, so the browser would drop every save
         /// without an error while the document showed as saved, #2167).
         pub fn connect(canvas: &web_sys::HtmlCanvasElement) -> Option<Self> {
-            Some(Self { host: Rc::new(Host::connect(APP, canvas)?) })
+            Some(Self { host: Rc::new(Host::connect(APP, canvas)?), canvas: canvas.clone().into() })
+        }
+
+        pub fn configure_document_host(&self, ctx: &egui::Context, app: &mut pdfcraft_ui_egui::PdfCraftApp) -> Result<(), String> {
+            let save = self.clone();
+            let request = self.clone();
+            let report = self.clone();
+            app.enable_document_host(
+                ctx,
+                Box::new(move |value| {
+                    let metadata = serde_json::json!({
+                        "name": value.name, "id": value.id, "documentId": value.document,
+                        "revision": value.revision, "documentSave": true, "saveAs": value.save_as,
+                        "operation": if value.save_as { "file.saveAs" } else { "file.save" }
+                    });
+                    save.post_document_message("save", &metadata, Some(value.bytes))
+                }),
+                Box::new(move |value| request.post_document_message("document-request", value, None)),
+                Box::new(move |value| {
+                    let _ = report.post_document_message("document-state", value, None);
+                }),
+            )
+        }
+
+        fn post_document_message(&self, kind: &str, value: &serde_json::Value, bytes: Option<&[u8]>) -> Result<(), String> {
+            use eframe::wasm_bindgen::{JsCast as _, JsValue};
+            let message = js_sys::JSON::parse(&value.to_string()).map_err(|_| "invalid document metadata")?;
+            let name = format!("pdfcraft:{kind}");
+            let error = |_: JsValue| "could not deliver the document operation".to_owned();
+            js_sys::Reflect::set(&message, &"type".into(), &name.clone().into()).map_err(error)?;
+            let transfer = js_sys::Array::new();
+            if let Some(bytes) = bytes {
+                let buffer = js_sys::Uint8Array::from(bytes).buffer();
+                js_sys::Reflect::set(&message, &"bytes".into(), &buffer).map_err(error)?;
+                transfer.push(&buffer);
+            }
+            if self.host.mode() == craft_web_host::Mode::Parent {
+                let window = web_sys::window().ok_or("no browser window")?;
+                let origin = window.location().origin().map_err(error)?;
+                window.parent().map_err(error)?.ok_or("no parent host")?.post_message_with_transfer(&message, &origin, &transfer).map_err(error)
+            } else {
+                let event = web_sys::CustomEventInit::new();
+                event.set_detail(&message);
+                let event = web_sys::CustomEvent::new_with_event_init_dict(&name, &event).map_err(error)?;
+                self.canvas.dispatch_event(event.unchecked_ref()).map(|_| ()).map_err(error)
+            }
         }
 
         pub fn post_ready(&self) {
@@ -284,4 +348,30 @@ mod host {
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {
     eprintln!("pdfcraft-web targets wasm32: run `trunk serve` or `trunk build --release` in apps/pdfcraft-web");
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn preference_key(hosted: bool, profile: Option<&str>) -> Option<String> {
+    if !hosted {
+        return Some("pdfcraft".into());
+    }
+    profile
+        .filter(|p| !p.is_empty() && p.len() <= 256 && p.bytes().all(|c| c.is_ascii_alphanumeric() || b"_:-".contains(&c)))
+        .map(|p| format!("pdfcraft:account:{p}"))
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::preference_key;
+
+    #[test]
+    fn hosted_preferences_have_no_global_or_legacy_fallback() {
+        assert_eq!(preference_key(true, None), None);
+        for profile in ["", "account/A", "line\nbreak"] {
+            assert_eq!(preference_key(true, Some(profile)), None);
+        }
+        assert_eq!(preference_key(true, Some("account-A")).as_deref(), Some("pdfcraft:account:account-A"));
+        assert_ne!(preference_key(true, Some("account-A")), preference_key(true, Some("account-B")));
+        assert_eq!(preference_key(false, None).as_deref(), Some("pdfcraft"));
+    }
 }

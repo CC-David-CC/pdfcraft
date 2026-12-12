@@ -179,6 +179,15 @@ changed rules, and rules still failed or requiring manual review. `all: true` al
 colour-contrast rule. It does not change either PDF or certify accessibility. Keep the original open
 while making edits to the second document so the comparison has a stable baseline.
 
+## Removing exterior white margins
+
+`page_set_box {doc, remove_white_margins: true, pages?}` fits each affected CropBox to its own visible
+content. Omit `pages` to process all pages or supply exact 1-based page numbers, such as `[1, 3]`.
+The measurement starts within the current CropBox, leaves blank pages alone and treats off-white
+pixels as content so faint marks can be retained. The tool updates the CropBoxes as one undoable
+edit. It preserves text, image and vector objects and refuses to crop if a page render reports an
+error or warning. Use this mode with the default `box: "crop"` and omit `margins` and `rect`.
+
 ## Common command tools
 
 Following FilmCraft's MCP conventions, `command_list {doc?, filter?, enabled_only?}` keeps its

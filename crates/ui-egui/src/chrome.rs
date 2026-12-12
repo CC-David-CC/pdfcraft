@@ -114,7 +114,7 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     };
     // The button names the choice it shows; a click steps to the next one.
     let theme_label = format!("{}: {theme_label}", tl!("Display theme"));
-    let embedded = app.embedded;
+    let embedded = app.embedded || app.document_host.is_some();
     let out = TitleBar::new()
         .trailing(|ui, _| {
             // One click to the community, from anywhere in the app (hidden in embedded mode, #2490).

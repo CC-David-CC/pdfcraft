@@ -145,21 +145,33 @@ impl Automation {
                 })
                 .transpose()
         };
-        let spec = match (nums("margins")?, nums("rect")?) {
-            (Some(_), Some(_)) => return Err(ToolError::InvalidArgs("pass margins or rect, not both".into())),
-            (Some(m), None) => BoxSpec::Margins(m),
-            (None, Some(r)) => {
-                // Top-left-origin points on the displayed page → user space (one page at a time).
-                if pages.len() != 1 {
-                    return Err(ToolError::InvalidArgs("rect applies to a single page; use margins for several".into()));
-                }
-                let p = &doc.info.pages[pages[0]];
-                let (u0, u1) = (p.view_to_user(r[0] as f32, r[1] as f32), p.view_to_user(r[2] as f32, r[3] as f32));
-                BoxSpec::Rect([u0[0].min(u1[0]) as f64, u0[1].min(u1[1]) as f64, u0[0].max(u1[0]) as f64, u0[1].max(u1[1]) as f64])
+        let (margins, rect) = (nums("margins")?, nums("rect")?);
+        let edit = if a.opt_bool("remove_white_margins")?.unwrap_or(false) {
+            if which != PageBox::Crop || margins.is_some() || rect.is_some() {
+                return Err(ToolError::InvalidArgs("remove_white_margins requires the crop box and accepts neither margins nor rect".into()));
             }
-            (None, None) => BoxSpec::Remove,
+            doc.white_margin_crop_edit(&pages).map_err(failed)?
+        } else {
+            let spec = match (margins, rect) {
+                (Some(_), Some(_)) => return Err(ToolError::InvalidArgs("pass margins or rect, not both".into())),
+                (Some(m), None) => BoxSpec::Margins(m),
+                (None, Some(r)) => {
+                    // Top-left-origin points on the displayed page → user space (one page at a time).
+                    if pages.len() != 1 {
+                        return Err(ToolError::InvalidArgs("rect applies to a single page; use margins for several".into()));
+                    }
+                    let p = &doc.info.pages[pages[0]];
+                    let (u0, u1) = (p.view_to_user(r[0] as f32, r[1] as f32), p.view_to_user(r[2] as f32, r[3] as f32));
+                    BoxSpec::Rect([u0[0].min(u1[0]) as f64, u0[1].min(u1[1]) as f64, u0[0].max(u1[0]) as f64, u0[1].max(u1[1]) as f64])
+                }
+                (None, None) => BoxSpec::Remove,
+            };
+            Some(Edit::SetPageBox { pages, which, spec })
         };
-        let mut out = self.apply(a, Edit::SetPageBox { pages, which, spec })?;
+        let mut out = match edit {
+            Some(edit) => self.apply(a, edit)?,
+            None => summary(doc),
+        };
         out["page_sizes"] = json!(self.doc(a)?.info.pages.iter().map(|p| [p.width, p.height]).collect::<Vec<_>>());
         Ok(out)
     }

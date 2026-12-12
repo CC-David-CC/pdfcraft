@@ -17,6 +17,9 @@ impl PdfCraftApp {
     /// Close a tab, asking first if it has unsaved changes. A document under OCR review stays
     /// open until the review is accepted or rejected.
     pub fn request_close_tab(&mut self, ctx: &egui::Context, index: usize) {
+        if self.route_desktop("file.close", serde_json::json!({})) {
+            return;
+        }
         if self.hold_close_for_ocr_review(index) {
             return;
         }
@@ -38,6 +41,9 @@ impl PdfCraftApp {
     /// File ▸ Close all: clean documents close at once; each one with unsaved changes asks.
     /// While a document is under OCR review, nothing closes: the review comes forward first.
     pub fn close_all(&mut self, ctx: &egui::Context) {
+        if self.route_desktop("file.close", serde_json::json!({})) {
+            return;
+        }
         if self.hold_for_any_ocr_review() {
             return;
         }
@@ -155,6 +161,9 @@ impl PdfCraftApp {
     /// Returns false while the save/discard/cancel questions need a decision, or while an OCR
     /// review is still to be accepted or rejected.
     pub(crate) fn request_quit(&mut self, ctx: &egui::Context) -> bool {
+        if self.route_desktop("file.close", serde_json::json!({})) {
+            return false;
+        }
         if self.hold_for_any_ocr_review() {
             ctx.request_repaint();
             return false;

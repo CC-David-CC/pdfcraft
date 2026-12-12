@@ -19,7 +19,9 @@ use crate::{
     xfa_sync_datasets,
 };
 
+mod acknowledged_save;
 mod editing;
+pub use acknowledged_save::PreparedSave;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use editing::{BegunEdit, run_checked_edit};
 mod files;

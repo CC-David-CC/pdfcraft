@@ -73,6 +73,10 @@ pub enum Edit {
         which: PageBox,
         spec: BoxSpec,
     },
+    /// Per-page CropBoxes measured by `Document::white_margin_crop_edit`.
+    CropWhiteMargins {
+        boxes: Vec<(usize, [f64; 4])>,
+    },
     /// Set or remove the page transition and display time of pages (ISO 32000-2 §12.4.4),
     /// Organize ▸ Page Transitions.
     SetTransition {

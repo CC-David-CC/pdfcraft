@@ -121,6 +121,9 @@ impl PdfCraftApp {
         bytes: Vec<u8>,
         activate: bool,
     ) -> Result<(), String> {
+        if self.forward_host_import(name, &bytes)? {
+            return Ok(());
+        }
         // Files opened before the first frame (the ones named at startup) are drawn once, in the
         // interface language, rather than in English and again when the frame applies it.
         self.apply_status_captions(i18n::Lang::from_pref(&self.language));
@@ -916,6 +919,9 @@ impl PdfCraftApp {
     /// Open a file from a recent list: focus the tab already showing it, else open it (File ▸
     /// Open Recent and the Home view's list share this).
     pub fn open_recent(&mut self, path: &str) {
+        if self.route_desktop("file.open", serde_json::json!({"path":path})) {
+            return;
+        }
         if let Some(i) = self.tab_showing(path) {
             self.active = Some(i);
         } else {
@@ -1144,6 +1150,9 @@ impl PdfCraftApp {
 
     /// Show the Open file picker and add opened tabs to `target_group` when given.
     pub fn open_dialog_in_group(&mut self, target_group: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>) {
+        if self.route_desktop("file.open", serde_json::json!({})) {
+            return;
+        }
         self.startup_superseded = true;
         // The web answers `Picked::Contents`, the desktop `Picked::Paths`.
         self.pick_file(Self::open_request(), None, move |app, ctx, picked| match picked {
@@ -1198,6 +1207,9 @@ impl PdfCraftApp {
     }
 
     pub fn close_tab(&mut self, index: usize) {
+        if self.route_desktop("file.close", serde_json::json!({})) {
+            return;
+        }
         if index >= self.views.len() {
             return;
         }

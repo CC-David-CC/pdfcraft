@@ -98,6 +98,7 @@ impl Session {
             doc.path = Some(p);
         }
         doc.dirty = false;
+        doc.save_epoch = doc.save_epoch.wrapping_add(1);
         doc.generation += 1;
         let refreshed = if renumbered { Self::refresh_renumbered(doc) } else { Self::refresh(doc) };
         refreshed.inspect_err(|_| Self::show_released(doc))

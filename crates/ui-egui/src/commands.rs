@@ -98,6 +98,9 @@ impl PdfCraftApp {
             self.offer_clip_content(pasted);
         }
         let id = fired.command.id.as_str();
+        if self.document_host.is_some() && (pdfcraft_engine::links::for_command(id).is_some() || id == "help.check_updates") {
+            return;
+        }
         // A Save shortcut pressed on one frame fires at the start of the next frame; if another
         // document became active meanwhile, the shortcut belongs to the first document, not the new one.
         if fired.source == craft::ui::runtime::commands::FireSource::Key
@@ -410,6 +413,12 @@ impl PdfCraftApp {
     }
 
     fn execute_unguarded(&mut self, ctx: &egui::Context, id: &str) -> bool {
+        if self.host_paused() {
+            return false;
+        }
+        if id == "create.blank" && self.route_desktop("file.new", serde_json::json!({})) {
+            return true;
+        }
         // Paste is the framework's clipboard command, not a registered one: the pages take what
         // the clipboard holds (objects, a picture or comment text).
         if id == crate::menus::PASTE {

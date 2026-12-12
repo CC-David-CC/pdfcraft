@@ -51,6 +51,7 @@ pub use content_ui::TextDraft;
 pub use create_ui::Clip;
 pub use sign_ui::{DigitalIdEntry, SignDraft, SignGraphic, SignStep};
 mod dialogs;
+pub mod document_host;
 mod shown_boxes;
 pub use edit_text_ui::{CropMode, ImageSelection};
 mod editing;
@@ -94,7 +95,6 @@ mod agent_settings;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod agents;
 mod app;
-pub(crate) mod brand;
 pub(crate) mod colour_picker;
 pub mod confined_files;
 pub(crate) mod credits_data;
@@ -231,6 +231,8 @@ struct OpeningNotice {
 }
 
 pub struct PdfCraftApp {
+    pub document_host: Option<document_host::HostedDocuments>,
+    pub browser_hosted: bool,
     /// The app's services: jobs, files, settings sections, commands. Every queue is built from it.
     pub(crate) host: std::sync::Arc<craft::host::Host>,
     host_date_language: Option<String>,

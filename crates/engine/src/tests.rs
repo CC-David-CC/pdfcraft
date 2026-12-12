@@ -2313,6 +2313,138 @@ fn autosave_snapshots_only_changed_documents() {
     assert!(!entry(&s).2 && s.recovery_snapshot(id).is_none(), "saved documents need no recovery");
 }
 
+/// A host may finish writing while the user continues editing. Its acknowledgement must
+/// adopt the saved base without replacing the live object graph with the older bytes.
+#[test]
+fn acknowledged_save_preserves_edits_made_during_storage() {
+    let (mut s, id) = session_with(2);
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    let prepared = s.prepare_save(id).unwrap();
+    let bytes = prepared.bytes().clone();
+    s.apply(id, Edit::DeletePages { pages: vec![1] }).unwrap();
+    assert!(!s.acknowledge_save(prepared, Some("Documents/saved.pdf".into())).unwrap());
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 1, "later edits remain live");
+    assert!(s.get(id).unwrap().dirty, "the acknowledged bytes omit the newer edit");
+    let next = s.save_bytes(id).unwrap();
+    // DeletePages deliberately requires a privacy rewrite (#3407): removed pages must not
+    // remain recoverable in old revisions. The acknowledgement must retain that requirement.
+    assert!(!next.starts_with(&bytes), "page deletion still removes the old revision chain");
+    assert_eq!(pdfcraft_render::inspect(next, None).unwrap().pages.len(), 1);
+    s.undo(id).unwrap();
+    assert!(!s.get(id).unwrap().dirty, "undo returns to the confirmed revision");
+    s.redo(id).unwrap();
+    assert!(s.get(id).unwrap().dirty);
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 1);
+}
+
+#[test]
+fn acknowledged_save_appends_later_nondestructive_edits_to_confirmed_bytes() {
+    let (mut s, id) = session_with(2);
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    let prepared = s.prepare_save(id).unwrap();
+    let saved = prepared.bytes().clone();
+    s.apply(id, Edit::SetInfo { key: "Title".into(), value: "Newer edit".into() }).unwrap();
+    assert!(!s.acknowledge_save(prepared, None).unwrap());
+    let next = s.save_bytes(id).unwrap();
+    assert!(next.starts_with(&saved), "append ordinary edits to the confirmed saved revision");
+    assert_eq!(pdfcraft_render::inspect(next, None).unwrap().title.as_deref(), Some("Newer edit"));
+    s.undo(id).unwrap();
+    assert!(!s.get(id).unwrap().dirty);
+    s.redo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().info.title.as_deref(), Some("Newer edit"));
+    assert!(s.get(id).unwrap().dirty);
+}
+
+#[test]
+fn acknowledged_save_adopts_path_only_after_confirmation() {
+    let (mut s, id) = session_with(1);
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    let before = s.get(id).unwrap().edit_generation();
+    let prepared = s.prepare_save(id).unwrap();
+    assert_eq!(s.get(id).unwrap().edit_generation(), before);
+    assert!(s.get(id).unwrap().dirty);
+    assert_eq!(s.get(id).unwrap().name, "fixture.pdf");
+    assert!(s.acknowledge_save(prepared, Some("Documents/renamed.pdf".into())).unwrap());
+    assert_eq!(s.get(id).unwrap().path.as_deref(), Some("Documents/renamed.pdf"));
+    assert_eq!(s.get(id).unwrap().name, "renamed.pdf");
+    assert!(!s.get(id).unwrap().dirty);
+}
+
+#[test]
+fn acknowledged_save_rejects_other_session_reload_and_obsolete_clean_write() {
+    let (mut a, id) = session_with(1);
+    let (mut b, other) = session_with(1);
+    assert_eq!(id, other);
+    assert!(b.acknowledge_save(a.prepare_save(id).unwrap(), Some("wrong.pdf".into())).is_err());
+    let pending = a.prepare_save(id).unwrap();
+    let bytes = a.get(id).unwrap().saved_bytes();
+    a.reload(id, bytes).unwrap();
+    assert!(a.acknowledge_save(pending, None).is_err());
+    let first = a.prepare_save(id).unwrap();
+    let stale = a.prepare_save(id).unwrap();
+    a.acknowledge_save(first, Some("first.pdf".into())).unwrap();
+    assert!(a.acknowledge_save(stale, Some("stale.pdf".into())).is_err());
+    assert_eq!(a.get(id).unwrap().name, "first.pdf");
+}
+
+#[test]
+fn abandoned_prepared_save_keeps_unsaved_work_and_identity() {
+    let (mut s, id) = session_with(2);
+    s.apply(id, Edit::DeletePages { pages: vec![1] }).unwrap();
+    let previous = s.get(id).unwrap().saved_bytes();
+    drop(s.prepare_save(id).unwrap());
+    let d = s.get(id).unwrap();
+    assert!(d.dirty);
+    assert_eq!(d.info.pages.len(), 1);
+    assert!(Arc::ptr_eq(&previous, &d.saved_bytes()));
+    assert_eq!(d.name, "fixture.pdf");
+}
+
+#[test]
+fn recovery_snapshot_includes_uncommitted_edits_without_changing_live_document() {
+    let (s, id) = session_with(2);
+    let before = s.get(id).unwrap().edit_generation();
+    let snapshot = s.recovery_snapshot_with_edits(id, &[Edit::DeletePages { pages: vec![1] }]).unwrap();
+    assert_eq!(pdfcraft_render::inspect(snapshot.bytes, None).unwrap().pages.len(), 1);
+    let d = s.get(id).unwrap();
+    assert_eq!(d.info.pages.len(), 2);
+    assert_eq!(d.edit_generation(), before);
+    assert!(!d.dirty);
+    assert!(d.can_undo().is_none());
+}
+
+#[test]
+fn asynchronous_save_and_recovery_preserve_pdf_encryption() {
+    let (mut s, id) = session_with(1);
+    s.apply(id, Edit::Protect(protection(Some("synthetic-open-password"), Some("synthetic-owner-password")))).unwrap();
+    let prepared = s.prepare_save(id).unwrap();
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    assert!(!s.acknowledge_save(prepared, Some("Documents/Protected.pdf".into())).unwrap());
+    let generation = s.get(id).unwrap().edit_generation();
+    let snapshot = s.recovery_snapshot_with_edits(id, &[]).unwrap();
+    assert!(snapshot.encrypted);
+    assert!(pdfcraft_cos::Document::open(snapshot.bytes.clone()).is_err());
+    let mut restored = Session::new();
+    assert!(restored.open("protected.pdf", None, snapshot.bytes.clone(), None).is_err());
+    let recovered = restored.open("protected.pdf", None, snapshot.bytes, Some("synthetic-open-password")).unwrap();
+    assert_eq!(restored.get(recovered).unwrap().info.pages[0].rotation, 90);
+    assert_eq!(s.get(id).unwrap().edit_generation(), generation);
+    assert!(s.get(id).unwrap().dirty);
+}
+
+#[test]
+fn recovery_of_pending_password_field_typing_never_serializes_its_value() {
+    let fixture = String::from_utf8(form_fixture()).unwrap().replace("/T (name)", "/T (name) /Ff 8192");
+    let mut s = Session::new();
+    let id = s.open("form.pdf", None, Arc::new(fixture.into_bytes()), None).unwrap();
+    let snapshot = s
+        .recovery_snapshot_with_edits(id, &[Edit::SetFieldValue { name: "name".into(), value: FieldValue::Text("synthetic-not-for-storage".into()) }])
+        .unwrap();
+    assert!(!appears_in_pdf(&snapshot.bytes, "synthetic-not-for-storage"));
+    assert!(!s.get(id).unwrap().form.iter().find(|f| f.name == "name").unwrap().value.iter().any(|v| v == "synthetic-not-for-storage"));
+    assert!(!s.get(id).unwrap().dirty);
+}
+
 #[test]
 fn autosave_snapshots_a_new_unsaved_document_once() {
     let (mut s, clean) = session_with(1);

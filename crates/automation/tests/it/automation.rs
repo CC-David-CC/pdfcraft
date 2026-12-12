@@ -4318,6 +4318,93 @@ fn header_footer_update_never_reaches_another_one() {
 }
 
 #[test]
+fn remove_white_margins_crops_selected_or_all_pages_and_preserves_the_pdf() {
+    use pdfcraft_cos::{Document, ObjRef};
+    use std::sync::Arc;
+
+    let stream = |entries: &str, body: &str| format!("<< /Length {} {entries} >>\nstream\n{body}\nendstream", body.len());
+    let pixels: String = (0..20).flat_map(|y| (0..20).map(move |x| if (4..16).contains(&x) && (3..14).contains(&y) { "35" } else { "FF" })).collect();
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 /MediaBox [0 0 200 300] >>",
+        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F 11 0 R >> >> /Contents 7 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /CropBox [10 10 190 280] /Contents 8 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [20 30 220 330] /Rotate 270 /UserUnit 2 /Resources << /XObject << /Scan 10 0 R >> >> /Contents 9 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /CropBox [11 12 188 286] >>",
+        &stream("", "0.18 w 7 281 m 19 281 l 147 100 m 160 100 l S BT /F 18 Tf 42 151 Td (Keep this text) Tj ET"),
+        &stream("", "0.1 0.4 0.6 rg 31 62 100 130 re f"),
+        &stream("", "q 200 0 0 300 20 30 cm /Scan Do Q"),
+        &stream(
+            "/Type /XObject /Subtype /Image /Width 20 /Height 20 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode",
+            &format!("{pixels}>"),
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]);
+    let dir = workdir("white-margins");
+    std::fs::write(dir.join("original.pdf"), &bytes).unwrap();
+    let original = Document::open(Arc::new(bytes)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "original.pdf" }))["doc"].as_u64().unwrap();
+    let get_info = |a: &mut Automation, id| ok(a, "doc_info", json!({ "doc": id }));
+    let before = get_info(&mut a, doc);
+
+    for args in [
+        json!({ "doc": doc, "remove_white_margins": true, "margins": [1, 1, 1, 1] }),
+        json!({ "doc": doc, "remove_white_margins": true, "box": "art" }),
+        json!({ "doc": doc, "remove_white_margins": true, "pages": [1, 5] }),
+    ] {
+        assert!(matches!(a.call("page_set_box", &args), Err(ToolError::InvalidArgs(_))));
+    }
+    let blank = ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [4], "remove_white_margins": true }));
+    assert_eq!(blank["dirty"], false);
+    assert_eq!(blank["undo"], Value::Null);
+
+    for (pages, name) in [(Some([1, 3]), "selected.pdf"), (None, "all.pdf")] {
+        let mut args = json!({ "doc": doc, "remove_white_margins": true });
+        if let Some(pages) = pages {
+            args["pages"] = json!(pages);
+        }
+        let result = ok(&mut a, "page_set_box", args);
+        assert_eq!(result["undo"], "Remove white margins");
+        let after = get_info(&mut a, doc);
+        assert_eq!(after["pages"][1] == before["pages"][1], pages.is_some());
+        assert_eq!(after["pages"][3], before["pages"][3]);
+        assert_eq!(after["pages"][2]["rotation"], 270);
+
+        ok(&mut a, "doc_save", json!({ "doc": doc, "path": name, "full": false }));
+        let saved = Document::open(Arc::new(std::fs::read(dir.join(name)).unwrap())).unwrap();
+        for n in 7..=11 {
+            let obj = ObjRef::new(n, 0);
+            assert_eq!(saved.get(obj), original.get(obj), "content or resource object {n} was changed");
+        }
+        let box_of = |doc: &Document, n| doc.get(ObjRef::new(n, 0)).as_dict().unwrap().get(b"CropBox").cloned().unwrap();
+        assert_eq!(box_of(&saved, 6), box_of(&original, 6));
+        if pages.is_some() {
+            assert_eq!(box_of(&saved, 4), box_of(&original, 4));
+        }
+        for (n, bounds) in [(3, [7.0, 99.91, 160.0, 281.09]), (4, [31.0, 62.0, 131.0, 192.0]), (5, [60.0, 120.0, 180.0, 285.0])] {
+            if n == 4 && pages.is_some() {
+                continue;
+            }
+            let crop = box_of(&saved, n);
+            for (i, (edge, expected)) in crop.as_array().unwrap().iter().zip(bounds).enumerate() {
+                let edge = edge.as_f64().unwrap();
+                let margin = if i < 2 { expected - edge } else { edge - expected };
+                assert!((0.0..1.5).contains(&margin), "page object {n}, edge {i}: {edge}, artwork boundary {expected}");
+            }
+        }
+
+        let reopened = ok(&mut a, "doc_open", json!({ "path": name }))["doc"].as_u64().unwrap();
+        assert_eq!(page_text(&mut a, reopened)[0], "Keep this text");
+        assert_eq!(get_info(&mut a, reopened)["pages"], after["pages"]);
+        // The other iteration starts at the original boxes after a single undo.
+        let undone = ok(&mut a, "edit_undo", json!({ "doc": doc }));
+        assert_eq!(undone["undo"], Value::Null);
+        assert_eq!(get_info(&mut a, doc)["pages"], before["pages"]);
+    }
+}
+
+#[test]
 fn headers_watermarks_and_backgrounds_through_tools() {
     let dir = workdir("marks");
     let mut a = auto(&dir);
