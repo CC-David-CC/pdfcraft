@@ -559,7 +559,7 @@ mod tests {
             }),
             Box::new(|_| {}),
         )
-        .unwrap();
+        .expect("initialize document host for save tests");
         (ctx, app, calls)
     }
 
