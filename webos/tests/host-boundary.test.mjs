@@ -12,16 +12,30 @@ class Element extends EventTarget {
   querySelector(){return null;}
 }
 
-async function fixture({write,resource=null,authorize:policy,rejectAck=false,temporary=false}={}){
+async function fixture({write,resource=null,authorize:policy,rejectAck=false,temporary=false,pdf=null}={}){
   const origin='https://example.test',window=new EventTarget(),authority={};
   let frame,dirty=true,revision=1,next=0;const pending=new Map(),calls=[],writes=[];
   const state=()=>({hostDocumentVersion:1,hostOwnsDocuments:true,hostDocumentState:{active:'1',documents:[{id:'1',revision:String(revision),dirty,pendingSaves:pending.size}]}});
   const emit=value=>{const event=new Event('message');Object.defineProperties(event,{origin:{value:origin},source:{value:frame.contentWindow},data:{value}});window.dispatchEvent(event);};
   const endpoint={async request(method,args){
     calls.push({method,args});
-    if(method==='ui.state')return state();
+    if(method==='ui.state')return pdf ? {...state(),dialog:pdf.dialog,
+      active:{doc:1,page:pdf.page,selected_pages:pdf.selected},documents:[{doc:1,active:true,pages:pdf.angles.length}]} : state();
     assert.equal(method,'ui.documentHost');
     const {command,params={}}=args;
+    if(pdf && command==='document.inspect')return {id:1,pages:pdf.angles.map(rotation=>({rotation}))};
+    if(pdf && (command==='view.next_page'||command==='view.previous_page')){
+      pdf.page+=command==='view.next_page'?pdf.step:-pdf.step;
+      return {ran:command};
+    }
+    if(pdf && (command==='page.rotate'||command==='page.rotate_ccw')){
+      if(!pdf.noop){
+        const increment=command==='page.rotate'?90:270;
+        for(const page of pdf.selected.length?pdf.selected:[pdf.page])pdf.angles[page-1]=(pdf.angles[page-1]+increment)%360;
+        dirty=true;revision++;
+      }
+      return {ran:command};
+    }
     if(command==='document.recoverySnapshot')return {version:1,revision:String(revision),data:btoa('%PDF-1.7\nsynthetic transport payload')};
     if(command==='file.new'||command==='file.open')return {id:1};
     if(command==='document.pendingSave')return {path:pending.get(params.ticket)?.path??null,document:1};
@@ -176,4 +190,112 @@ test('Guest Save As keeps the folder and rejects the original after suffix compl
   await new Promise(resolve=>setImmediate(resolve));
   assert.match(f.writes[1].path,/^Documents\/Revision[.]pdf$/i);
   assert.equal(f.writes[1].previous,null);
+});
+
+// Exercise the WebOS controls through the same synthetic native endpoint.
+async function pagesFixture(t,options={}){
+  const pdf={page:2,selected:[],angles:[0,0,0],step:1};
+  const gates=[];
+  const f=await fixture({pdf,temporary:!!options.guest,authorize:async (caller,target)=>{
+    gates.push(target);
+    return caller===f.authority && (options.allow?.(target.operation,pdf)??true);
+  }});
+  t.after(()=>f.view.dispose());
+  const group=f.view.element.children.find(node=>node.className==='webos-pdfcraft-pages');
+  const activate=async (root,label)=>{
+    const button=root.children.find(n=>n.textContent===label);
+    assert.ok(button,label);
+    button.dispatchEvent(new Event('click'));
+    await new Promise(resolve=>setImmediate(resolve));
+  };
+  const tap=label=>activate(group,label);
+  const dialog=()=>f.view.element.children.at(-1);
+  const choose=label=>activate(dialog().children.at(-1),label);
+  const note=()=>group.children.at(-1).textContent;
+  return {...f,pdf,gates,tap,dialog,choose,note};
+}
+
+test('Navigation uses the native spread and stops at the boundary',async t=>{
+  const f=await pagesFixture(t,{guest:true});
+  f.pdf.page=1;f.pdf.step=2;
+  await f.tap('Next page');
+  assert.match(f.note(),/3 of 3/);
+  await f.tap('Next page');
+  await f.tap('Previous page');
+  assert.match(f.note(),/1 of 3/);
+  assert.deepEqual(f.gates.map(x=>x.operation),['view.next_page','view.previous_page']);
+  assert.equal(f.writes.length,0);
+});
+
+test('A confirmed turn edits one page under its original file authority and leaves Save explicit',async t=>{
+  const f=await pagesFixture(t);
+  const path='Reports/Agenda.pdf';
+  await f.view.execute(f.request('file.saveAs',{path}),f.authority);
+  const revision=f.view.fileBinding.snapshot().revision;
+  f.gates.length=0;
+  await f.tap('Rotate page…');
+  assert.match(f.dialog().children[0].textContent,/page 2/);
+  await f.choose('90° right');
+  assert.deepEqual(f.pdf.angles,[0,90,0]);
+  assert.match(f.note(),/page 2 rotated right/i);
+  assert.match(f.status(),/unsaved/i);
+  assert.deepEqual(f.gates.map(x=>x.operation),['document.inspect','page.rotate','document.inspect']);
+  assert.ok(f.gates.every(x=>x.resourceId===path&&x.documentId==='1'&&x.instanceId==='view'&&x.sessionId==='session'));
+  assert.equal(f.view.fileBinding.snapshot().revision,revision);
+  assert.equal(f.writes.length,1);
+  await f.tap('Rotate page…');await f.choose('90° left');
+  assert.deepEqual(f.pdf.angles,[0,0,0]);
+  assert.match(f.note(),/rotated left/i);
+});
+
+test('A cancelled, busy, or multi-page selection never dispatches a turn',async t=>{
+  const f=await pagesFixture(t,{guest:true});
+  await f.tap('Rotate page…');await f.tap('Next page');
+  await f.choose('Cancel');
+  assert.equal(f.pdf.page,2);
+  f.pdf.selected=[1,2];await f.tap('Rotate page…');
+  assert.match(f.note(),/selection/i);
+  f.pdf.selected=[];f.pdf.dialog='preferences';await f.tap('Next page');
+  assert.match(f.note(),/finish/i);
+  assert.equal(f.gates.length,0);
+});
+
+test('A page change during authorization cancels the edit even on the same document',async t=>{
+  const f=await pagesFixture(t,{allow(command,pdf){if(command==='page.rotate')pdf.page=3;}});
+  await f.tap('Rotate page…');await f.choose('90° right');
+  assert.match(f.note(),/page changed/i);
+  assert.deepEqual(f.pdf.angles,[0,0,0]);
+  assert.ok(!f.calls.some(x=>x.args.command==='page.rotate'));
+});
+
+test('The control cannot bypass rejected authority or retry as a raw native command',async t=>{
+  const f=await pagesFixture(t,{allow:command=>command!=='page.rotate_ccw'});
+  await f.tap('Rotate page…');await f.choose('90° left');
+  assert.match(f.note(),/denied/i);
+  assert.deepEqual(f.pdf.angles,[0,0,0]);
+  assert.ok(!f.calls.some(x=>x.args.command==='page.rotate_ccw'));
+});
+
+test('A handled command is not a rotation unless the native angle changed',async t=>{
+  const f=await pagesFixture(t);
+  f.pdf.noop=true;
+  await f.tap('Rotate page…');await f.choose('90° right');
+  assert.match(f.note(),/could not verify/i);
+  assert.deepEqual(f.pdf.angles,[0,0,0]);
+});
+
+test('Navigation is unavailable while a save outcome or a session pause is pending',async t=>{
+  const f=await pagesFixture(t);
+  f.pending.set(1,{});
+  await f.tap('Next page');
+  assert.equal(f.pdf.page,2);
+  f.pending.clear();await f.view.inspect();
+  const lease=await f.view.lifecycle.quiesce();
+  await f.tap('Next page');
+  assert.equal(f.gates.length,0);
+  lease.release();
+  // The native unpause is acknowledged asynchronously.
+  await new Promise(resolve=>setImmediate(resolve));
+  await f.tap('Next page');
+  assert.equal(f.pdf.page,3);
 });

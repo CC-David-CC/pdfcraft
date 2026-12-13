@@ -41,6 +41,14 @@ export function createDialogs({element, signal, check, temporary = false, onChan
   }
   return Object.freeze({
     get active() { return active !== null; },
+    rotate(page) {
+      return ask('Rotate page ' + page + '?', ({node,button}) => {
+        node.dataset.kind = 'rotate';
+        button('Cancel',null);
+        button('90° left','page.rotate_ccw');
+        button('90° right','page.rotate');
+      });
+    },
     path(initial, original) {
       return ask('Save As', ({node,body,button,finish}) => {
         node.dataset.kind = 'path'; const label = document.createElement('label'), input = document.createElement('input'), error = document.createElement('p');

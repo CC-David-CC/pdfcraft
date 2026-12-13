@@ -20,7 +20,14 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   element.className = 'webos-pdfcraft'; frame.title = 'PdfCraft document'; frame.inert = true; frame.allow = 'clipboard-read; clipboard-write';
   status.className = 'webos-pdfcraft-status'; status.setAttribute('role', 'status'); recoveryStatus.className = 'webos-pdfcraft-recovery'; recoveryStatus.setAttribute('role', 'status');
   statusBar.className = 'webos-pdfcraft-statusbar'; statusBar.append(status, recoveryStatus);
-  retryButton.type = 'button'; retryButton.textContent = 'Retry'; retryButton.hidden = true; element.append(frame, statusBar, retryButton);
+  retryButton.type = 'button'; retryButton.textContent = 'Retry'; retryButton.hidden = true;
+  const pages = document.createElement('div'), pageNote = document.createElement('div');
+  pages.className = 'webos-pdfcraft-pages';
+  pages.setAttribute('role','group');
+  pages.setAttribute('aria-label','Page controls');
+  pages.hidden = true;
+  pageNote.setAttribute('role','status');
+  element.append(frame, pages, statusBar, retryButton);
   const abort = new AbortController(), bindings = new Map(), completions = new Map(), pendingDocuments = new Set(), listeners = new Set(), bindingListeners = new Set();
   // Truncation is presentation only: hover and assistive technology retain the
   // complete current messages, including asynchronous failures and save results.
@@ -38,11 +45,27 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       method==='document.inspect' ? value.request('ui.documentHost',{command:'document.inspect',params,doc:params.doc}) : value.request(method,params)
   }; };
   const dialogs = createDialogs({element, signal: abort.signal, check, temporary, onChange: () => changed(),
-    onClose(kind){if(kind==='path'&&!disposed&&loaded&&!paused){try{focusEditor();}catch(error){notify(error);}}}
+    onClose(kind) {
+      if (disposed || !loaded || paused) return;
+      if (kind === 'rotate') pages.querySelector('[aria-haspopup="dialog"]')?.focus();
+      if (kind === 'path') {try{focusEditor();}catch(error){notify(error);}}
+    }
   });
   const activeState = () => nativeState?.documents.find(document => document.id === currentDocument);
   const dirty = () => loaded && !!nativeState?.documents.some(document => document.dirty);
-  const pending = () => pendingDocuments.size > 0 || !!nativeState?.documents.some(document => document.pendingSaves > 0) || commandPending > 0 || initializing || dialogs.active;
+  let turning = false;
+  const documentBusy = () => pendingDocuments.size > 0 || !!nativeState?.documents.some(document => document.pendingSaves > 0) || commandPending > 0 || initializing || dialogs.active;
+  const pending = () => turning || documentBusy();
+  for (const [label, action] of [['Previous page','view.previous_page'],['Next page','view.next_page'],['Rotate page…','rotate']]) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    if (action === 'rotate') button.setAttribute('aria-haspopup','dialog');
+    button.addEventListener('click', () => void turnPage(action), {signal:abort.signal});
+    pages.append(button);
+  }
+  pages.append(pageNote);
+  frame.addEventListener('focus', () => {pageNote.textContent = '';}, {signal:abort.signal});
   const bindingSnapshot = () => {const binding = bindings.get(currentDocument); return Object.freeze({documentId: currentDocument, path: binding?.path ?? null, revision: binding?.sha256 ?? null, loaded});};
   let lastBinding = '';
   function publish(observers,value) {
@@ -50,8 +73,13 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       try{listener(value);}catch(error){console.error('PdfCraft observer failed.',error);}
     }
   }
+  function pageAvailability() {
+    pages.hidden = !loaded;
+    pages.setAttribute('aria-disabled',String(paused || pending()));
+  }
   function changed({invalidateClose = true} = {}) {
     if (disposed) return; lifecycleRevision++; if (invalidateClose) closeIntent = null;
+    pageAvailability();
     const binding = bindingSnapshot(), fingerprint = JSON.stringify(binding);
     if (fingerprint !== lastBinding) {lastBinding = fingerprint; publish(bindingListeners,binding);}
     publish(listeners);
@@ -289,7 +317,75 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     }catch(error){if(!disposed){phase='unavailable';loadError=error.message;status.textContent='Could not open '+(resource?.path||'this document')+': '+error.message+' Retry when it is available.';retryButton.textContent='Retry';retryButton.hidden=false;readyReject(error);}throw error;}
     finally {initializing=false;if(!disposed)changed();}
   }
-  async function execute(request,candidate) {
+  // The hosted page commands act on the native selection or current page.
+  // Their arguments cannot specify a page. Freeze pointer/keyboard input while
+  // the user confirms and recheck the native target after authorization.
+  async function turnPage(action) {
+    if (disposed || !loaded || paused || pending()) return;
+    const owner = target();
+    const run = (command,guard) => execute({...owner,command,args:{}},authority,guard);
+    const rotate = action === 'rotate';
+    async function current() {
+      const view = await refresh();
+      const active = view.active;
+      const doc = view.documents?.find(d => d.active && d.doc === Number(owner.documentId));
+      if (paused || documentBusy() || currentDocument !== owner.documentId || target().resourceId !== owner.resourceId ||
+          !doc || active?.doc !== doc.doc || !Number.isSafeInteger(doc.pages) || !Number.isSafeInteger(active.page) ||
+          active.page < 1 || active.page > doc.pages || view.dialog || view.close_prompt || view.password_prompt ||
+          view.palette_open || active.auto_scrolling || active.organize) {
+        throw Error('Return to the open PDF and finish the current action first.');
+      }
+      if (rotate && (!Array.isArray(active.selected_pages) || active.selected_pages.some(n => n !== active.page))) {
+        throw Error('Clear the page selection before rotating one page.');
+      }
+      return {page:active.page,count:doc.pages,revision:activeState().revision};
+    }
+    turning = true;
+    frame.inert = true;
+    pageNote.textContent = '';
+    changed();
+    try {
+      const before = await current();
+      const {page,count} = before;
+      const guard = async () => {
+        const now = await current();
+        if (now.page !== page || now.count !== count || now.revision !== before.revision) {
+          throw Error('The page changed. Review the PDF and try again.');
+        }
+      };
+      if (rotate) {
+        const command = await dialogs.rotate(page);
+        if (!command) return;
+        const angle = async () => {
+          const pdf = await run('document.inspect');
+          const degrees = pdf.pages?.[page-1]?.rotation;
+          if (pdf.id !== Number(owner.documentId) || pdf.pages?.length !== count || !Number.isInteger(degrees)) {
+            throw Error('Could not check the rotation. Review page ' + page + '.');
+          }
+          return ((degrees % 360) + 360) % 360;
+        };
+        const old = await angle();
+        await run(command,guard);
+        const expected = (old + (command === 'page.rotate' ? 90 : 270)) % 360;
+        if (await angle() !== expected) throw Error('Could not verify the rotation. Review page ' + page + '.');
+        pageNote.textContent = 'Page ' + page + (command === 'page.rotate' ? ' rotated right.' : ' rotated left.');
+      } else {
+        const forward = action === 'view.next_page';
+        if (forward ? page < count : page > 1) await run(action,guard);
+        // Native navigation can turn a whole spread in two-page view.
+        const now = await current();
+        pageNote.textContent = 'Page ' + now.page + ' of ' + now.count + '.';
+      }
+    } catch (error) {
+      if (!disposed) pageNote.textContent = /^page[.]rotate(?:_ccw)? is unavailable$/.test(error.message)
+        ? 'Rotation is unavailable. Check the PDF editing permissions.' : error.message;
+    } finally {
+      turning = false;
+      if (!disposed) {frame.inert = paused || !loaded; changed();}
+    }
+  }
+  // Only the controls above can provide the additional pre-dispatch check.
+  async function execute(request,candidate,guard) {
     if(candidate===undefined||candidate===null)throw Error('Explicit caller authorization required.');
     if(!request||typeof request!=='object'||Array.isArray(request))throw Error('Exact editor instance, session and document target required.');
     const raw=JSON.stringify(request);if(typeof raw!=='string'||raw.length>65536)throw Error('Command request exceeds the bounded metadata contract.');const captured=JSON.parse(raw);
@@ -297,6 +393,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     if(!loaded||captured.instanceId!==instanceId||captured.sessionId!==sessionId||captured.documentId!==currentDocument||!decimal(captured.documentId)||typeof captured.command!=='string')throw Error('Exact current editor instance, session and document target required.');
     const resourceId=bindings.get(currentDocument)?.path||'draft:'+currentDocument;
     if(captured.resourceId!==resourceId||await authorize(candidate,{instanceId,sessionId,documentId:captured.documentId,resourceId,operation:captured.command})!==true)throw Error('Document operation is unavailable or denied.');check();
+    if (guard) {await guard();check();}
     if((bindings.get(currentDocument)?.path||'draft:'+currentDocument)!==resourceId||captured.documentId!==currentDocument)throw Error('Document resource changed while authorization was pending.');
     const args=captured.args||{},command=captured.command;if(!Number.isSafeInteger(Number(currentDocument)))throw Error('Invalid document identity.');
     if(command==='document.inspect'){
@@ -328,12 +425,12 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     async quiesce({signal}={}){
       check();if(signal?.aborted||paused||lease||pending())throw Error('Finish the pending PdfCraft operation before ending the session.');
       if(!loaded)return Object.freeze({release(){}});
-      await refresh();const document=activeState(),token=crypto.randomUUID();frame.inert=true;paused=true;
+      await refresh();const document=activeState(),token=crypto.randomUUID();frame.inert=true;paused=true;pageAvailability();
       try{await api().request('engine.execute',{command:'ui.hostPause',params:{paused:true,lease:token,document:document.id,revision:document.revision},doc:Number(document.id)});check();}
-      catch(error){paused=false;frame.inert=false;throw error;}
+      catch(error){paused=false;frame.inert=false;pageAvailability();throw error;}
       let active=true;
       const release=()=>{if(!active)return;active=false;signal?.removeEventListener('abort',release);if(lease===release)lease=null;if(disposed)return;
-        void api().request('engine.execute',{command:'ui.hostPause',params:{paused:false,lease:token},doc:Number(document.id)}).then(()=>{if(!disposed){paused=false;frame.inert=false;}},notify);};
+        void api().request('engine.execute',{command:'ui.hostPause',params:{paused:false,lease:token},doc:Number(document.id)}).then(()=>{if(!disposed){paused=false;frame.inert=false;pageAvailability();}},notify);};
       lease=release;signal?.addEventListener('abort',release,{once:true});if(signal?.aborted){release();throw Error('PdfCraft pause cancelled.');}return Object.freeze({release});
     },
     async commitClose(){
@@ -384,7 +481,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     frame.src='about:blank';frame.remove();element.remove();bindings.clear();
   }
   if(parentSignal?.aborted)dispose();else parentSignal?.addEventListener('abort',dispose,{once:true});if(!disposed)frame.src=source.href;
-  return Object.freeze({element,dispose,ready,execute,requestClose,lifecycle,
+  return Object.freeze({element,dispose,ready,execute:(request,candidate)=>execute(request,candidate),requestClose,lifecycle,
     fileBinding:Object.freeze({snapshot:bindingSnapshot,subscribe(listener){if(typeof listener!=='function')throw TypeError('Binding listener required.');bindingListeners.add(listener);return()=>bindingListeners.delete(listener);}}),
     retry:()=>initialize(),checkpoint,
     focus:focusEditor,

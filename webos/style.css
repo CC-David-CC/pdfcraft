@@ -18,3 +18,29 @@
     overflow-wrap: anywhere;
   }
 }
+
+.webos-pdfcraft-pages { display: none; }
+@media (max-width: 600px) {
+  .webos-pdfcraft-pages:not([hidden]) {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+    padding: 4px;
+    font: 14px/1.3 sans-serif;
+    background: Canvas;
+    color: CanvasText;
+  }
+  .webos-pdfcraft-pages button,
+  .webos-pdfcraft-dialog[data-kind="rotate"] button {
+    min-height: 44px;
+    font: inherit;
+    overflow-wrap: anywhere;
+  }
+  .webos-pdfcraft-pages button:focus-visible,
+  .webos-pdfcraft-dialog[data-kind="rotate"] button:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+  }
+  .webos-pdfcraft-pages [role="status"] { grid-column: 1 / -1; overflow-wrap: anywhere; }
+  .webos-pdfcraft-pages [role="status"]:empty { display: none; }
+}

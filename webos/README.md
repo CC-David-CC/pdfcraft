@@ -33,6 +33,18 @@ and typing remain unsaved; a failed Save As leaves its original binding intact.
 Unknown outcomes retain the pending write and require verification/recovery,
 without blindly repeating an overwrite.
 
+### Page controls on phones
+
+Use **Previous page** and **Next page** to turn a page or a spread.
+**Rotate page…** asks which direction to turn the indicated page by 90°.
+If you have selected several pages, clear that selection first. Rotation
+edits the PDF. Use **Save** or **Save As** when you want to keep the edit.
+
+These controls call the same hosted commands as the native editor through
+the current document's authorized operation interface. They verify the
+result using the native page angle. They do not change file permissions,
+save automatically or enable additional agent access.
+
 ### Saving from Files
 
 Use **Save** to update the current revision. **Save As** suggests a copy

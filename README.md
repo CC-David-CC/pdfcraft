@@ -628,3 +628,16 @@ The Tools panel sits on the left, or on the right with Preferences ▸ Tools pan
 
 See [saving PDFs and testing graphics in WebOS](webos/README.md#webos-desktop-checks-on-december-13-2026)
 for Intel UHD 620 and SwiftShader results and the current phone and accessibility limits.
+
+## WebOS first-use checks on December 13, 2026
+
+WebOS windows up to 600 CSS pixels wide now have visible page navigation
+and rotation buttons. [Page controls and save behavior](webos/README.md#page-controls-on-phones)
+covers the current selection and cancellation rules. Desktop layouts keep
+the native menus. The local checks reopened a rotated PDF and compared both
+downloads. This is partial coverage of the PDF workbench.
+
+The local WebOS checks used Chromium 141 with an Intel UHD 620 and with
+SwiftShader software rendering at 390 and 1366 CSS pixels. An 820 pixel
+layout ran in software. Touch was emulated. Physical phones and assistive
+technology still need separate trials.
