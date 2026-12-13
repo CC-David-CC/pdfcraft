@@ -12,7 +12,7 @@ class Element extends EventTarget {
   querySelector(){return null;}
 }
 
-async function fixture({write,resource=null,authorize:policy,rejectAck=false}={}){
+async function fixture({write,resource=null,authorize:policy,rejectAck=false,temporary=false}={}){
   const origin='https://example.test',window=new EventTarget(),authority={};
   let frame,dirty=true,revision=1,next=0;const pending=new Map(),calls=[],writes=[];
   const state=()=>({hostDocumentVersion:1,hostOwnsDocuments:true,hostDocumentState:{active:'1',documents:[{id:'1',revision:String(revision),dirty,pendingSaves:pending.size}]}});
@@ -53,11 +53,12 @@ async function fixture({write,resource=null,authorize:policy,rejectAck=false}={}
   await module.evaluate();
   const view=module.namespace.mount({instanceId:'view',sessionId:'session',profileId:'account-A',url:'/pdfcraft/index.html',authority,resource,
     authorize:async(candidate,target)=>policy?policy(candidate,target):candidate===authority,
-    files:{check(){},async version(){return {sha256:'b'.repeat(64)};},async read(){return {sha256:'b'.repeat(64),data:new Uint8Array([1])};},
+    files:{temporary,check(){},async version(){return {sha256:'b'.repeat(64)};},async read(){return {sha256:'b'.repeat(64),data:new Uint8Array([1])};},
       async write(path,bytes,previous){writes.push({path,previous});return write?write(path,bytes,previous):{sha256:'a'.repeat(64)};}}});
   emit({type:'pdfcraft:ready'});await view.ready;calls.length=0;
   const request=(command,args={},resourceId=view.fileBinding.snapshot().path||'draft:1')=>({instanceId:'view',sessionId:'session',documentId:'1',resourceId,command,args});
-  return {view,calls,writes,authority,request,pending,endpoint};
+  const status=()=>view.element.children.find(child=>child.tagName==='footer').children[0].textContent;
+  return {view,calls,writes,authority,request,pending,endpoint,status,emit};
 }
 
 test('caller and exact instance/session/resource authorization precede native dispatch',async t=>{
@@ -97,6 +98,8 @@ test('unknown server outcome retains the native pending save and refuses a dupli
   const f=await fixture({write:async()=>{throw Object.assign(Error('Connection interrupted'),{outcome:'unknown'});}});t.after(()=>f.view.dispose());
   await assert.rejects(f.view.execute(f.request('file.saveAs',{path:'Documents/Maybe.pdf'}),f.authority),/interrupted/);
   assert.equal(f.pending.size,1);assert.equal(f.view.fileBinding.snapshot().path,null);
+  await f.view.inspect();
+  assert.match(f.status(),/outcome is unknown/i);
   assert.equal(await f.view.requestClose(),false);
 });
 
@@ -106,6 +109,8 @@ test('an edit during storage remains dirty after its earlier version is acknowle
   const save=f.view.execute(f.request('file.saveAs',{path:'Documents/Report.pdf'}),f.authority);await waiting;
   await f.endpoint.request('ui.documentHost',{command:'test.edit'});release();await save;
   assert.equal((await f.view.inspect()).dirty,true);assert.equal(f.view.fileBinding.snapshot().path,'Documents/Report.pdf');
+  assert.match(f.status(),/unsaved changes/i);
+  assert.doesNotMatch(f.status(),/saved to your account/i);
 });
 
 test('an unacknowledged native ticket cannot publish the account binding after Storage returns',async t=>{
@@ -113,4 +118,62 @@ test('an unacknowledged native ticket cannot publish the account binding after S
   await assert.rejects(f.view.execute(f.request('file.saveAs',{path:'Documents/Unacknowledged.pdf'}),f.authority),/acknowledge/);
   assert.equal(f.writes.length,1);assert.equal(f.view.fileBinding.snapshot().path,null);assert.equal(f.pending.size,1);
   assert.equal((await f.view.inspect()).dirty,true);
+});
+
+test('Save As cannot reuse the current file, including a native save ticket',async t=>{
+  const f=await fixture();t.after(()=>f.view.dispose());
+  const path='Documents/Report.pdf';
+  await f.view.execute(f.request('file.saveAs',{path}),f.authority);
+  const binding=f.view.fileBinding.snapshot();
+  await f.view.execute(f.request('test.edit'),f.authority);
+  await assert.rejects(f.view.execute(f.request('file.saveAs',{path}),f.authority),/different name/i);
+  // The embedded File menu sends a native ticket independently of view.execute.
+  await f.endpoint.request('ui.documentHost',{command:'file.saveAs',params:{path}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.pending.size,0);
+  assert.deepEqual(f.writes,[{path,previous:null}]);
+  assert.deepEqual(f.view.fileBinding.snapshot(),binding);
+  assert.equal((await f.view.inspect()).dirty,true);
+  await f.view.execute(f.request('file.save',{path}),f.authority);
+  assert.equal(f.writes[1].previous,binding.revision);
+  assert.equal((await f.view.inspect()).dirty,false);
+});
+
+for(const temporary of [true,false]){
+  test((temporary?'Guest':'Account')+' edit replaces a stale save and waits for the next confirmation',async t=>{
+    const f=await fixture({temporary});t.after(()=>f.view.dispose());
+    const path='Documents/Report.pdf';
+    const saved=temporary?/saved in this tab/i:/saved to your account/i;
+    await f.view.execute(f.request('file.saveAs',{path}),f.authority);
+    assert.match(f.status(),saved);
+    await f.view.execute(f.request('test.edit'),f.authority);
+    assert.match(f.status(),/unsaved changes/i);
+    assert.doesNotMatch(f.status(),saved);
+    await f.view.execute(f.request('file.save',{path}),f.authority);
+    assert.match(f.status(),saved);
+  });
+}
+
+test('Guest Save As keeps the folder and rejects the original after suffix completion',async t=>{
+  const f=await fixture({temporary:true});t.after(()=>f.view.dispose());
+  const path='Documents/Report.PDF';
+  await f.view.execute(f.request('file.saveAs',{path}),f.authority);
+  await f.view.execute(f.request('test.edit'),f.authority);
+  const document=(await f.view.inspect()).documents[0];
+  f.emit({type:'pdfcraft:document-request',document:document.id,revision:document.revision,command:'file.saveAs'});
+  await new Promise(resolve=>setImmediate(resolve));
+  const [,body,actions]=f.view.element.children.at(-1).children;
+  const label=body.children[0],input=label.children[0];
+  assert.match(label.textContent,/My files/i);
+  assert.match(input.value,/^Documents\/Report copy[.]pdf$/i);
+  const save=actions.children.find(button=>button.textContent==='Save');
+  input.value='Documents/Report';
+  save.dispatchEvent(new Event('click'));
+  assert.match(body.children.at(-1).textContent,/different name/i);
+  assert.deepEqual(f.writes,[{path,previous:null}]);
+  input.value='Documents/Revision';
+  save.dispatchEvent(new Event('click'));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(f.writes[1].path,/^Documents\/Revision[.]pdf$/i);
+  assert.equal(f.writes[1].previous,null);
 });

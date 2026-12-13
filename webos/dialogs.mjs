@@ -6,7 +6,20 @@ export function canonicalPath(value, {root = false} = {}) {
   return value;
 }
 
-export function createDialogs({element, signal, check, onChange = () => {}, onClose = () => {}}) {
+export function pdfDestination(value, original) {
+  const path = canonicalPath(value);
+  if (!/[.]pdf$/i.test(path)) throw Error('Choose a file name ending in .pdf.');
+  if (path === original) throw Error('Choose a different name for the copy. Use Save to update the original.');
+  return path;
+}
+
+function copyName(path) {
+  const stem = path.replace(/[.]pdf$/i, '');
+  const copy = / copy(?: ([0-9]{1,6}))?$/i.exec(stem);
+  return (copy ? stem.slice(0,copy.index) + ' copy ' + (Number(copy[1] || 1) + 1) : stem + ' copy') + '.pdf';
+}
+
+export function createDialogs({element, signal, check, temporary = false, onChange = () => {}, onClose = () => {}}) {
   let active = null;
   function ask(title, build) {
     check(); if (active) return Promise.reject(Error('Finish the current PdfCraft dialog first.'));
@@ -28,17 +41,37 @@ export function createDialogs({element, signal, check, onChange = () => {}, onCl
   }
   return Object.freeze({
     get active() { return active !== null; },
-    path(initial) {
+    path(initial, original) {
       return ask('Save As', ({node,body,button,finish}) => {
         node.dataset.kind = 'path'; const label = document.createElement('label'), input = document.createElement('input'), error = document.createElement('p');
-        label.textContent = 'Account file path'; input.value = initial; input.required = true; input.setAttribute('aria-label','Account file path'); error.setAttribute('role','alert'); label.append(input); body.append(label,error);
+        label.textContent = temporary ? 'File name in My files' : 'Account file path';
+        input.value = original ? copyName(original) : initial;
+        input.required = true;
+        input.addEventListener('focus', () => {
+          const start = input.value.lastIndexOf('/') + 1;
+          const end = input.value.replace(/[.]pdf$/i, '').length;
+          input.setSelectionRange(start, end);
+        }, {once:true});
+        label.append(input);
+        body.append(label);
+        if (temporary) {
+          const hint = document.createElement('p');
+          hint.id = 'pdfcraft-hint-' + crypto.randomUUID();
+          hint.textContent = 'Saved files stay in this tab. Download a copy from Files before leaving.';
+          input.setAttribute('aria-describedby',hint.id);
+          body.append(hint);
+        }
+        error.setAttribute('role','alert');
+        body.append(error);
         const save = () => {
           try {
             const path = canonicalPath(input.value);
             const name = path.split('/').at(-1);
-            finish(name.includes('.') ? path : path + '.pdf');
+            const ext = original?.match(/[.]pdf$/i)?.[0] || '.pdf';
+            finish(pdfDestination(name.includes('.') ? path : path + ext, original));
           } catch (e) {
             error.textContent = e.message;
+            input.focus();
           }
         };
         input.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();save();}});
@@ -60,12 +93,12 @@ export function createDialogs({element, signal, check, onChange = () => {}, onCl
       });
     },
     open(files, directory='') {
-      return ask('Open account document', ({node,body,button,finish,valid}) => {
+      return ask(temporary ? 'Open from My files' : 'Open account document', ({node,body,button,finish,valid}) => {
         node.dataset.kind='open'; const breadcrumb=document.createElement('p'), up=document.createElement('button'), list=document.createElement('div'), status=document.createElement('p');
         up.type='button';up.textContent='Up';status.setAttribute('role','status');list.className='webos-pdfcraft-file-list';body.append(breadcrumb,up,list,status);let generation=0, current='';
         async function load(path) {
           const version=++generation;try {
-            canonicalPath(path,{root:true});check();status.textContent='Loading account files…';up.disabled=true;
+            canonicalPath(path,{root:true});check();status.textContent='Loading files…';up.disabled=true;
             const result=await files.list(path);check();if(!valid()||version!==generation)return;
             current=path;breadcrumb.textContent='My files'+(path?' / '+path:'');up.disabled=!path;list.replaceChildren();
             for(const entry of result.entries){

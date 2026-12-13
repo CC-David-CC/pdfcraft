@@ -33,6 +33,20 @@ and typing remain unsaved; a failed Save As leaves its original binding intact.
 Unknown outcomes retain the pending write and require verification/recovery,
 without blindly repeating an overwrite.
 
+### Saving from Files
+
+Use **Save** to update the current revision. **Save As** suggests a copy
+in the same folder. It rejects the current path even if you leave off the
+PDF extension. An existing destination remains protected by Files. The
+status bar reports unsaved changes as soon as you edit again. In guest mode,
+download your PDF from Files before leaving the tab.
+
+An authorized host can request `file.saveAs` with a different
+PDF path in `args.path` relative to My files or `file.save` for the current file. A successful
+write returns the confirmed path and SHA-256. A rejected destination preserves
+the current document and unsaved edits. Desktop command availability depends
+on the host registration.
+
 Ordinary PDF edits retain incremental history. The existing deliberate full
 rewrite for page deletion, redaction and security changes is preserved. Save
 acknowledgement rebases matching undo states without restoring an older live
@@ -107,3 +121,20 @@ used `53e5be96642ee1d7ea3d622d010a1b7ac02234a4`.
 The separate Slovak rollout pairs PdfCraft `902a35042ebf18c7f9ad33fe091524fc140e40f6`
 with shared craft-i18n `9349b199f050627bc08522a4aa2d646291f30c15`.
 This integration uses upstream's catalog revision in `craft-i18n.rev`.
+
+## WebOS desktop checks on December 13, 2026
+
+In Files, open a three-page PDF, rotate the second page, then save a
+separate copy. Try cancelling Close after another edit and save again.
+Checks verified both downloads, the original bytes and the final rotation
+after reopening. An open signed-in Files window updated automatically.
+
+The native canvas clips rotation labels on narrow screens. The rehearsal used
+widget positions from the editor to click the controls. Keyboard-only use and
+screen reader navigation still need work. The desktop did not register
+PdfCraft commands for either guest or ordinary account sessions.
+
+These workflows passed in Chromium 141 with Intel UHD 620 graphics and with
+SwiftShader software rendering. Tests used 1366 px desktop and emulated
+390 px touch layouts on both renderers, plus an 820 px software layout.
+Physical phone testing and broader compatibility remain open.

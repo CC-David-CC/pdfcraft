@@ -1,6 +1,6 @@
 /** Same-origin view of the real PdfCraft engine and shared account storage. */
 import './style.css';
-import {canonicalPath, createDialogs} from './dialogs.mjs';
+import {canonicalPath, createDialogs, pdfDestination} from './dialogs.mjs';
 const MAX_FILE = 128 * 1024 * 1024;
 const decimal = value => typeof value === 'string' && /^[0-9]+$/.test(value);
 const digest = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
@@ -37,7 +37,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     request: (method,params={}) => method==='engine.execute' ? value.request('ui.documentHost',params) :
       method==='document.inspect' ? value.request('ui.documentHost',{command:'document.inspect',params,doc:params.doc}) : value.request(method,params)
   }; };
-  const dialogs = createDialogs({element, signal: abort.signal, check, onChange: () => changed(),
+  const dialogs = createDialogs({element, signal: abort.signal, check, temporary, onChange: () => changed(),
     onClose(kind){if(kind==='path'&&!disposed&&loaded&&!paused){try{focusEditor();}catch(error){notify(error);}}}
   });
   const activeState = () => nativeState?.documents.find(document => document.id === currentDocument);
@@ -56,12 +56,22 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     if (fingerprint !== lastBinding) {lastBinding = fingerprint; publish(bindingListeners,binding);}
     publish(listeners);
   }
+  // Track document state independently of recovery and preserve actionable
+  // error, conflict and unknown-outcome messages until the next operation.
+  let cleanMessage = '';
+  const unsaved = 'Unsaved changes. Use Save to keep your edits.';
+  function fileStatus(message) {
+    if (message) cleanMessage = message;
+    else if (!cleanMessage || (status.textContent !== cleanMessage && status.textContent !== unsaved)) return;
+    const text = dirty() ? unsaved : cleanMessage;
+    if (status.textContent !== text) status.textContent = text;
+  }
   function applyState(value) {
     if (!value || !decimal(value.active) || !Array.isArray(value.documents) || value.documents.length > 64 || !value.documents.some(d => d.id === value.active) ||
       value.documents.some(d => !decimal(d.id) || !decimal(d.revision) || typeof d.dirty !== 'boolean' || !Number.isSafeInteger(d.pendingSaves) || d.pendingSaves < 0)) throw Error('Invalid native PdfCraft document state.');
     const next = {active:value.active,documents:value.documents.map(d=>({id:d.id,revision:d.revision,dirty:d.dirty,pendingSaves:d.pendingSaves}))};
     const fingerprint = JSON.stringify(next); currentDocument = next.active; nativeState = next;
-    if (fingerprint !== nativeFingerprint) {nativeFingerprint = fingerprint; changed(); if (loaded && !paused) scheduleCheckpoint();}
+    if (fingerprint !== nativeFingerprint) {nativeFingerprint = fingerprint; fileStatus(); changed(); if (loaded && !paused) scheduleCheckpoint();}
   }
   async function refresh() {
     const value = await api().uiInspect(); check();
@@ -155,22 +165,23 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       if(ordinary) {
         if(destination!==null&&destination!==original.path&&destination!==original.path.split('/').at(-1))throw Error('Save target differs from the confirmed account file.');
         destination=original.path;
-      } else if(!destination){destination=await dialogs.path(original?.path||'Documents/'+message.name);check();if(destination===null){const e=Error('Save cancelled.');e.outcome='cancelled';throw e;}}
-      if(!/[.]pdf$/i.test(destination))throw Error('PdfCraft saves PDF files; choose a .pdf filename.');
+      } else if(!destination){destination=await dialogs.path('Documents/'+message.name,original?.path);check();if(destination===null){const e=Error('Save cancelled.');e.outcome='cancelled';throw e;}}
       if(needsCopy&&destination===original?.path)throw Error('The saved base changed or could not be verified. Use Save As to keep this recovered copy.');
+      pdfDestination(destination,ordinary ? null : original?.path);
       status.textContent=(temporary ? 'Saving in this tab…' : 'Saving to your account…');
       const saved=await files.write(destination,new Blob([message.bytes]),destination===original?.path?original.sha256:null,{signal:abort.signal});writeReturned=true;check();
       if(!digest(saved?.sha256))throw Error('Server save confirmation is invalid.');
       const acknowledgement=await api().request('engine.execute',{command:'ui.hostSaveResult',params:{ticket:Number(id.slice('pdfcraft-save-'.length)),outcome:'saved',path:destination},doc:Number(documentId)});check();
       if(acknowledgement?.saved!==true)throw Error('PdfCraft did not acknowledge this account write.');
-      status.textContent=(temporary ? 'Saved in this tab: ' : 'Saved to your account: ')+destination;
+      fileStatus((temporary ? 'Saved in this tab: ' : 'Saved to your account: ')+destination);
       if(message.documentSave){bindings.set(documentId,{path:destination,sha256:saved.sha256});needsCopy=false;changed();}
       done.resolve({status:'saved',path:destination,sha256:saved.sha256,committed:true,documentSave:message.documentSave});
       void settleSave().then(()=>checkpoint()).catch(notify);
     }catch(cause){
       const error=writeReturned?Object.assign(Error(cause.message+' Storage returned a result. Verify the account file before retrying.'),{outcome:'unknown'}):cause;
       if(!disposed){
-        status.textContent=error.message+(!writeReturned&&error.outcome==='unknown'?' The server outcome is unknown; check the file before retrying.':'');
+        if(error.outcome==='cancelled'&&cleanMessage)fileStatus(cleanMessage);
+        else status.textContent=error.message+(!writeReturned&&error.outcome==='unknown'?' The server outcome is unknown; check the file before retrying.':'');
         const outcome=error.outcome==='unknown'?'unknown':error.outcome==='cancelled'?'cancelled':error.status===409?'conflict':'failed';
         await api().request('engine.execute',{command:'ui.hostSaveResult',params:{ticket:Number(id.slice('pdfcraft-save-'.length)),outcome},doc:Number(documentId)}).catch(()=>{});
       }
@@ -180,7 +191,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   }
   async function saveDocument(asCopy=false) {
     const binding=bindings.get(currentDocument);
-    const destination=asCopy||!binding||needsCopy?await dialogs.path(binding?.path||'Documents/Untitled.pdf'):null;check();
+    const destination=asCopy||!binding||needsCopy?await dialogs.path('Documents/Untitled.pdf',binding?.path):null;check();
     if((asCopy||!binding||needsCopy)&&destination===null)return false;
     await nativeCommand(destination?'file.saveAs':'file.save',destination?{path:destination}:{path:binding.path});
     await refresh();await checkpoint().catch(()=>{});return !dirty();
@@ -254,13 +265,13 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
           const bytes=opened.data instanceof Blob?new Uint8Array(await opened.data.arrayBuffer()):opened.data;check();
           const result=await openNative({command:'file.open',params:{path:resource.path,data:base64(bytes)}});check();
           if(!Number.isSafeInteger(result.id))throw Error('PdfCraft did not identify the opened document.');
-          currentDocument=String(result.id);bindings.set(currentDocument,{path:resource.path,sha256:opened.sha256});status.textContent=(temporary ? 'Opened in this tab: ' : 'Opened account file: ')+resource.path;
+          currentDocument=String(result.id);bindings.set(currentDocument,{path:resource.path,sha256:opened.sha256});fileStatus((temporary ? 'Opened in this tab: ' : 'Opened account file: ')+resource.path);
         }else if(imported){
           if(!validName(imported.name)||typeof imported.data!=='string'||imported.data.length>Math.ceil(MAX_FILE/3)*4)throw Error('Invalid document import.');
           await openNative({command:'file.open',params:{path:imported.name,data:imported.data,unsaved:true}});check();
           status.textContent=(temporary ? 'Imported document. Use Save As to keep it in this tab.' : 'Imported document; use Save As to save it to your account.');
         }else{
-          await api().request('engine.execute',{command:'file.new',params:{template}});check();status.textContent=(temporary ? 'New temporary document.' : 'New document; not saved to your account.');
+          await api().request('engine.execute',{command:'file.new',params:{template}});check();fileStatus(temporary ? 'New temporary document.' : 'New document; not saved to your account.');
         }
       }
       await api().execute('ui.backstage',{value:false});
@@ -297,7 +308,8 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     if(command==='file.close'){if(dirty()||pending())throw Error('Save or close this document through its close workflow first.');return hostAction(command,args);}
     if(['view.newWindow','view.switchWindows','file.closeDocument','document.restoreSnapshot','ui.hostPause','ui.hostSaveResult','document.pendingSave','document.openResult','ui.openFileDialog'].includes(command))throw Error('This operation is coordinated by the Desktop.');
     if(command==='file.saveAs'&&!args.path)throw Error('Programmatic Save As requires an account-relative path.');
-    if(args.path&&(command==='file.saveAs'||command==='file.save'))canonicalPath(args.path);
+    if(command==='file.saveAs')pdfDestination(args.path,bindings.get(currentDocument)?.path);
+    if(args.path&&command==='file.save')canonicalPath(args.path);
     if(command==='file.save'&&!bindings.has(currentDocument)&&!args.path)throw Error('Save As requires an explicit account-relative path.');
     return nativeCommand(command,args);
   }

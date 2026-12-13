@@ -623,3 +623,8 @@ This maintained WebOS fork omits upstream trademark artwork as required by its b
 Upstream code, asset attribution and copyright notices are retained.
 
 The Tools panel sits on the left, or on the right with Preferences ▸ Tools panel side. The rail stays at the right edge and opens one side panel beside it. Drag a panel's inner edge to resize it; widths are remembered. F4 shows or hides the side panel and Shift+F4 the Tools panel (also in the View menu); View ▸ Reset side panels restores the default arrangement.
+
+## WebOS desktop compatibility
+
+See [saving PDFs and testing graphics in WebOS](webos/README.md#webos-desktop-checks-on-december-13-2026)
+for Intel UHD 620 and SwiftShader results and the current phone and accessibility limits.
