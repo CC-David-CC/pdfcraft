@@ -12,24 +12,42 @@ class Element extends EventTarget {
   querySelector(){return null;}
 }
 
-async function fixture({write,resource=null,authorize:policy,rejectAck=false,temporary=false,pdf=null}={}){
+async function fixture({write,resource=null,authorize:policy,rejectAck=false,temporary=false,pdf=null,registerChatEditor,acceptedRevision,recovery}={}){
   const origin='https://example.test',window=new EventTarget(),authority={};
+  const undo=[],redo=[];
   let frame,dirty=true,revision=1,next=0;const pending=new Map(),calls=[],writes=[];
   const state=()=>({hostDocumentVersion:1,hostOwnsDocuments:true,hostDocumentState:{active:'1',documents:[{id:'1',revision:String(revision),dirty,pendingSaves:pending.size}]}});
   const emit=value=>{const event=new Event('message');Object.defineProperties(event,{origin:{value:origin},source:{value:frame.contentWindow},data:{value}});window.dispatchEvent(event);};
   const endpoint={async request(method,args){
     calls.push({method,args});
-    if(method==='ui.state')return pdf ? {...state(),dialog:pdf.dialog,
-      active:{doc:1,page:pdf.page,selected_pages:pdf.selected},documents:[{doc:1,active:true,pages:pdf.angles.length}]} : state();
+    if(method==='ui.state')return pdf ? {...state(),dialog:pdf.dialog,quick_tool:pdf.tool??'select',
+      active:{doc:1,page:pdf.page,selected_pages:pdf.selected,selected_comments:[],cut_pages:[],...pdf.active},
+      documents:[{doc:1,active:true,dirty,pages:pdf.angles.length}]} : state();
+    if(pdf && method==='ui.commands')return {commands:[
+      {id:'edit.undo',enabled:undo.length>0,label:'PRIVATE EDIT'},
+      {id:'edit.redo',enabled:redo.length>0,label:'PRIVATE EDIT'}
+    ]};
+    if(pdf && method==='ui.inspect')return {truncated:false,count:pdf.focus?1:0,widgets:pdf.focus?[pdf.focus]:[]};
+    if(pdf && method==='ui.set'){assert.equal(args.key,'page');pdf.page=args.value;return {};}
     assert.equal(method,'ui.documentHost');
     const {command,params={}}=args;
-    if(pdf && command==='document.inspect')return {id:1,pages:pdf.angles.map(rotation=>({rotation}))};
+    if(pdf && command==='document.inspect')return {id:1,state:state().hostDocumentState,pages:pdf.angles.map(rotation=>({rotation}))};
     if(pdf && (command==='view.next_page'||command==='view.previous_page')){
       pdf.page+=command==='view.next_page'?pdf.step:-pdf.step;
       return {ran:command};
     }
+    if(pdf && (command==='edit.undo'||command==='edit.redo')){
+      const [from,to]=command==='edit.undo'?[undo,redo]:[redo,undo];
+      if(!pdf.noop && from.length){
+        to.push([...pdf.angles]);
+        pdf.angles=from.pop();
+        revision++;
+      }
+      return {ran:command};
+    }
     if(pdf && (command==='page.rotate'||command==='page.rotate_ccw')){
       if(!pdf.noop){
+        undo.push([...pdf.angles]);redo.length=0;
         const increment=command==='page.rotate'?90:270;
         for(const page of pdf.selected.length?pdf.selected:[pdf.page])pdf.angles[page-1]=(pdf.angles[page-1]+increment)%360;
         dirty=true;revision++;
@@ -37,6 +55,7 @@ async function fixture({write,resource=null,authorize:policy,rejectAck=false,tem
       return {ran:command};
     }
     if(command==='document.recoverySnapshot')return {version:1,revision:String(revision),data:btoa('%PDF-1.7\nsynthetic transport payload')};
+    if(command==='document.restoreSnapshot')return {id:1,saved:false};
     if(command==='file.new'||command==='file.open')return {id:1};
     if(command==='document.pendingSave')return {path:pending.get(params.ticket)?.path??null,document:1};
     if(command==='ui.hostSaveResult'){
@@ -57,7 +76,7 @@ async function fixture({write,resource=null,authorize:policy,rejectAck=false,tem
     if(command==='ui.backstage')return {};
     return {};
   }};
-  const document=Object.assign(new EventTarget(),{createElement(tag){const node=new Element();node.tagName=tag;if(tag==='iframe'){frame=node;node.contentWindow={pdfcraft:endpoint,focus(){},postMessage(){}};}return node;}});
+  const document=Object.assign(new EventTarget(),{createElement(tag){const node=new Element();node.tagName=tag;if(tag==='iframe'){frame=node;node.contentWindow=Object.assign(new EventTarget(),{pdfcraft:endpoint,focus(){},postMessage(){}});}return node;}});
   const context=vm.createContext({window,document,location:{origin,href:origin+'/'},URL,AbortController,DOMException,setTimeout,clearTimeout,
     structuredClone,Blob,ArrayBuffer,Uint8Array,TextEncoder,TextDecoder,btoa,queueMicrotask,crypto:webcrypto,
     MutationObserver:class{observe(){} disconnect(){}}});
@@ -65,14 +84,22 @@ async function fixture({write,resource=null,authorize:policy,rejectAck=false,tem
   await module.link(async name=>name==='./style.css'?new vm.SyntheticModule([],()=>{},{context}):
     new vm.SourceTextModule(await readFile(new URL('../'+name.slice(2),import.meta.url),'utf8'),{context}));
   await module.evaluate();
-  const view=module.namespace.mount({instanceId:'view',sessionId:'session',profileId:'account-A',url:'/pdfcraft/index.html',authority,resource,
+  const view=module.namespace.mount({instanceId:'view',sessionId:'session',profileId:'account-A',url:'/pdfcraft/index.html',authority,resource,registerChatEditor,recovery,
     authorize:async(candidate,target)=>policy?policy(candidate,target):candidate===authority,
-    files:{temporary,check(){},async version(){return {sha256:'b'.repeat(64)};},async read(){return {sha256:'b'.repeat(64),data:new Uint8Array([1])};},
-      async write(path,bytes,previous){writes.push({path,previous});return write?write(path,bytes,previous):{sha256:'a'.repeat(64)};}}});
-  emit({type:'pdfcraft:ready'});await view.ready;calls.length=0;
+    files:{temporary,check(){},async version(){return {acceptedRevision,sha256:'b'.repeat(64)};},async read(){return {acceptedRevision,sha256:'b'.repeat(64),data:new Uint8Array([1])};},
+      async write(path,bytes,previous,options){writes.push({path,previous});return write?write(path,bytes,previous,options):{sha256:'a'.repeat(64)};}}});
+  emit({type:'pdfcraft:ready'});
+  if(recovery){
+    await new Promise(resolve=>setImmediate(resolve));
+    const dialog=view.element.children.at(-1);
+    assert.equal(dialog.dataset.kind,'recovery');
+    dialog.children.at(-1).children.find(n=>n.textContent==='Recover draft').dispatchEvent(new Event('click'));
+  }
+  try{await view.ready;}catch(error){view.dispose();throw error;}
+  calls.length=0;
   const request=(command,args={},resourceId=view.fileBinding.snapshot().path||'draft:1')=>({instanceId:'view',sessionId:'session',documentId:'1',resourceId,command,args});
   const status=()=>view.element.children.find(child=>child.tagName==='footer').children[0].textContent;
-  return {view,calls,writes,authority,request,pending,endpoint,status,emit};
+  return {view,frame,calls,writes,authority,request,pending,endpoint,status,emit};
 }
 
 test('caller and exact instance/session/resource authorization precede native dispatch',async t=>{
@@ -298,4 +325,265 @@ test('Navigation is unavailable while a save outcome or a session pause is pendi
   await new Promise(resolve=>setImmediate(resolve));
   await f.tap('Next page');
   assert.equal(f.pdf.page,3);
+});
+
+const pin='12345678-1234-1234-1234-123456789abc.1';
+const resource={path:'Documents/Test.pdf',sha256:'b'.repeat(64),acceptedRevision:pin};
+
+test('same-byte replacement rejects stale open and restore, while layout-only restore binds current version',async t=>{
+  for (const restore of [false,true]) {
+    await assert.rejects(fixture({resource:{...resource,restore},acceptedRevision:pin+'2'}),/changed/);
+    await assert.rejects(fixture({resource:{...resource,restore}}),/changed/);
+  }
+  const f=await fixture({resource:{path:resource.path,restore:true},acceptedRevision:pin});
+  t.after(()=>f.view.dispose());
+  assert.equal(f.view.fileBinding.snapshot().acceptedRevision,pin);
+  assert.ok(!JSON.stringify(await f.view.inspect()).includes(pin));
+});
+
+test('save pins the approved version, uses its new receipt and refuses stale replacement without writing over it',async t=>{
+  const options=[];
+  const f=await fixture({resource,acceptedRevision:pin,write:async(path,bytes,previous,{previousRevision})=>{
+    options.push(previousRevision);
+    if (options.length===2) throw Object.assign(Error('Replaced'),{status:409});
+    return {sha256:resource.sha256,acceptedRevision:pin+'2'};
+  }});
+  t.after(()=>f.view.dispose());
+  const save=()=>f.view.execute(f.request('file.save',{path:resource.path}),f.authority);
+  await save();
+  await f.view.execute(f.request('test.edit'),f.authority);
+  await assert.rejects(save(),/Replaced/);
+  assert.deepEqual(options,[pin,pin+'2']);
+  assert.equal(f.view.fileBinding.snapshot().acceptedRevision,pin+'2');
+  assert.equal((await f.view.inspect()).dirty,true);
+  await f.view.execute(f.request('file.saveAs',{path:'Copy.pdf'}),f.authority);
+  assert.equal(options[2],undefined);
+  assert.equal(f.writes[2].previous,null);
+});
+
+test('missing pin on a bound save is not a confirmed success',async t=>{
+  const f=await fixture({resource,acceptedRevision:pin});
+  t.after(()=>f.view.dispose());
+  await assert.rejects(f.view.execute(f.request('file.save',{path:resource.path}),f.authority),/confirm/);
+  assert.equal(f.view.fileBinding.snapshot().acceptedRevision,pin);
+  assert.equal(f.pending.size,1);
+});
+
+test('old unpinned or replaced recovery drafts require Save As, matching drafts keep identity',async t=>{
+  for (const acceptedRevision of [undefined,pin+'2',pin]) {
+    const recovery={async load(){return {path:resource.path,revision:resource.sha256,acceptedRevision,
+      snapshot:{version:1,data:'JVBERi0'}};},close(){},async write(){}};
+    const f=await fixture({acceptedRevision:pin,recovery});
+    t.after(()=>f.view.dispose());
+    assert.equal((await f.view.inspect()).needsCopy,acceptedRevision!==pin);
+    assert.equal(f.view.fileBinding.snapshot().acceptedRevision,acceptedRevision);
+    if (acceptedRevision!==pin) {
+      await assert.rejects(f.view.execute(f.request('file.save',{path:resource.path}),f.authority),/Save As/);
+      assert.equal(f.writes.length,0);
+    }
+  }
+});
+
+async function chatFixture(t,options={}) {
+  const pdf={page:1,step:1,angles:[0,0,0],selected:[]};
+  let editor;
+  const f=await fixture({pdf,resource,acceptedRevision:pin,registerChatEditor:value=>{editor=value;},...options});
+  t.after(()=>f.view.dispose());
+  return {...f,editor,pdf};
+}
+
+test('chat navigation and rotation are bound to a single current page with no save or public editor handle',async t=>{
+  const grants=[];
+  const f=await chatFixture(t,{authorize:(candidate,target)=>{grants.push(target);return true;}});
+  const {editor}=f;
+  assert.equal(f.view.chatEditor,undefined);
+  assert.equal((await chatFixture(t,{temporary:true})).editor,undefined);
+  const start=await editor.capture();
+  assert.equal(start.resourceId,resource.path);
+  const rotation={page:2,direction:'left'};
+  await assert.rejects(editor.review('pdf-rotate-page',rotation,start.stamp));
+  const nav=await editor.review('pdf-go-to-page',{page:2},start.stamp);
+  assert.equal(nav.mutation,false);
+  assert.equal(f.pdf.page,1);
+  let checks=0;
+  const run=(id,args,stamp)=>editor.execute(id,args,stamp,f.authority,()=>checks++);
+  const next=await run('pdf-go-to-page',{page:2},start.stamp);
+  const review=await editor.review('pdf-rotate-page',rotation,next.stamp);
+  assert.equal(review.mutation,true);
+  assert.match(JSON.stringify(review.rows),/90° left/);
+  const after=await run('pdf-rotate-page',rotation,next.stamp);
+  assert.deepEqual(f.pdf.angles,[0,270,0]);
+  assert.equal((await editor.capture()).stamp,after.stamp);
+  const read=await run('pdf-inspect-pages',{},after.stamp);
+  assert.deepEqual({...read.result},{page:2,pages:3,rotation:270,dirty:true});
+  assert.equal(grants.length,3);
+  assert.equal(checks,3);
+  assert.deepEqual(grants.map(g=>g.operation),['pdf-go-to-page','pdf-rotate-page','pdf-inspect-pages']);
+  assert.ok(grants.every(g=>g.resourceId===resource.path && g.documentId==='1' && g.instanceId==='view' && g.sessionId==='session'));
+  await assert.rejects(run('pdf-rotate-page',rotation,next.stamp));
+  assert.equal(grants.length,3);
+  assert.equal(f.writes.length,0);
+});
+
+test('chat rejects malformed proposals, pending native editing, selection and aborted or denied authority',async t=>{
+  const f=await chatFixture(t);
+  const {stamp}=await f.editor.capture();
+  for(const [id,args] of [['page.rotate',{}],['file.save',{}],['pdf-inspect-pages',{path:'other.pdf'}],
+    ['pdf-go-to-page',{page:4}],['pdf-go-to-page',{page:'2'}],['pdf-rotate-page',{page:1,direction:'up'}]]) {
+    await assert.rejects(f.editor.review(id,args,stamp));
+    await assert.rejects(f.editor.execute(id,args,stamp,f.authority,()=>{}));
+  }
+  for(const active of [{comment_composer_open:true},{selected_pages:[1,2]},{find_open:true},{organize:true}]){
+    f.pdf.active=active;
+    assert.equal(await f.editor.capture(),null);
+  }
+  f.pdf.active={};f.pdf.focus={role:'MultilineTextInput'};
+  assert.equal(await f.editor.capture(),null);
+  f.pdf.focus=null;
+  const run=(candidate,check)=>f.editor.execute('pdf-rotate-page',{page:1,direction:'right'},stamp,candidate,check);
+  await assert.rejects(run({},()=>{}),/approved/);
+  await assert.rejects(run(f.authority,()=>{throw Error('Stopped');}),/Stopped/);
+  assert.deepEqual(f.pdf.angles,[0,0,0]);
+  f.pdf.noop=true;
+  await assert.rejects(run(f.authority,()=>{}),/verify/);
+  assert.equal(f.frame.inert,false);
+});
+
+test('new manual input, revision, page switch or composition during authorization invalidate an exact approval',async t=>{
+  for(const event of ['keydown','beforeinput','pointerdown','paste','drop','compositionstart','revision','navigation']) {
+    const f=await chatFixture(t,{authorize:async()=>{
+      if(event==='revision')await f.endpoint.request('ui.documentHost',{command:'test.edit'});
+      else if(event==='navigation')f.pdf.page=2;
+      else f.frame.contentWindow.dispatchEvent(new Event(event));
+      return true;
+    }});
+    const {stamp}=await f.editor.capture();
+    await assert.rejects(f.editor.execute('pdf-rotate-page',{page:1,direction:'right'},stamp,f.authority,()=>{}));
+    assert.deepEqual(f.pdf.angles,[0,0,0]);
+    if(event==='compositionstart')assert.equal(await f.editor.capture(),null);
+    f.view.dispose();
+    assert.equal(await f.editor.capture(),null);
+  }
+});
+
+test('the private generation advances synchronously on user input even if selection returns to its prior state',async t=>{
+  const {editor,frame,view}=await chatFixture(t);
+  const before=editor.generation();
+  assert.ok(Number.isSafeInteger(before));
+  for(const name of ['keydown','pointerdown','pointerup','beforeinput','paste','drop']) {
+    frame.contentWindow.dispatchEvent(new Event(name));
+  }
+  assert.equal(editor.generation(),before+6);
+  frame.contentWindow.dispatchEvent(new Event('compositionstart'));
+  assert.throws(()=>editor.generation());
+  frame.contentWindow.dispatchEvent(new Event('compositionend'));
+  assert.equal(editor.generation(),before+8);
+  view.dispose();
+  assert.throws(()=>editor.generation());
+});
+
+test('trusted history reverses a verified rotation once, even with another edit already in the PDF',async t=>{
+  const {editor,authority,pdf,calls,writes}=await chatFixture(t);
+  assert.ok(editor.commands.every(c=>!c.id.includes('undo')));
+  pdf.angles[2]=90;
+  const {stamp}=await editor.capture();
+  await assert.rejects(editor.history('undo',stamp,()=>{}),{name:'HistoryEmptyError'});
+  await assert.rejects(editor.execute('edit.undo',{},stamp,authority,()=>{}));
+  const rotated=await editor.execute('pdf-rotate-page',{page:1,direction:'right'},stamp,authority,()=>{});
+  assert.deepEqual(pdf.angles,[90,0,90]);
+  const checked=await editor.execute('pdf-inspect-pages',{},rotated.stamp,authority,()=>{});
+  assert.equal(checked.stamp,rotated.stamp);
+  let checks=0;
+  assert.equal(await editor.history('undo',rotated.stamp,()=>checks++),true);
+  assert.equal(checks,1);
+  assert.deepEqual(pdf.angles,[0,0,90]);
+  await assert.rejects(editor.history('undo',rotated.stamp,()=>{}));
+  assert.equal(calls.filter(c=>c.args.command==='edit.undo').length,1);
+  assert.equal(writes.length,0);
+});
+
+test('Undo is invalidated on Stop, input, manual page change, revision, binding, stale stamp or a later command',async t=>{
+  for (const reason of ['Stop','input','page','revision','save','stale','navigate','noop']) {
+    const {editor,authority,pdf,frame,view,request,endpoint,calls}=await chatFixture(t);
+    const {stamp}=await editor.capture();
+    const rotated=await editor.execute('pdf-rotate-page',{page:1,direction:'left'},stamp,authority,()=>{});
+    if(reason==='input')frame.contentWindow.dispatchEvent(new Event('keydown'));
+    if(reason==='page')pdf.page=2;
+    if(reason==='revision')await endpoint.request('ui.documentHost',{command:'test.edit'});
+    if(reason==='save')await view.execute(request('file.saveAs',{path:'Other.pdf'}),authority);
+    if(reason==='navigate')await editor.execute('pdf-go-to-page',{page:2},rotated.stamp,authority,()=>{});
+    if(reason==='noop')pdf.noop=true;
+    await assert.rejects(editor.history('undo',reason==='stale'?stamp:rotated.stamp,()=>{if(reason==='Stop')throw Error('Stopped');}));
+    await assert.rejects(editor.history('undo',rotated.stamp,()=>{throw Error('Still stopped');}));
+    assert.equal(calls.filter(c=>c.args.command==='edit.undo').length,reason==='noop'?1:0,reason);
+    assert.deepEqual(pdf.angles,[270,0,0]);
+  }
+});
+
+test('native history is shared by human and chat edits, with one approved action per revision and no history data returned',async t=>{
+  const {editor,authority,view,request,pdf,calls,writes}=await chatFixture(t);
+  const apply=async(direction,stamp=null)=>{
+    const args={direction};
+    stamp??=(await editor.capture()).stamp;
+    const review=await editor.review('pdf-history',args,stamp);
+    assert.equal(review.mutation,true);
+    assert.match(review.message,/own edits/);
+    assert.ok(!JSON.stringify(review).includes('PRIVATE EDIT'));
+    const answer=await editor.execute('pdf-history',args,stamp,authority,()=>{});
+    assert.deepEqual({...answer.result},{status:direction==='undo'?'undone':'redone'});
+    assert.equal((await editor.capture()).stamp,answer.stamp);
+    return answer.stamp;
+  };
+  const start=(await editor.capture()).stamp;
+  for(const args of [{},{direction:'Undo'},{direction:'redo',page:1},{direction:'edit.undo'}]){
+    await assert.rejects(editor.review('pdf-history',args,start));
+    await assert.rejects(editor.execute('pdf-history',args,start,authority,()=>{}));
+  }
+  await assert.rejects(apply('undo'),{name:'HistoryEmptyError'});
+  await assert.rejects(apply('redo'),{name:'HistoryEmptyError'});
+  const first=await editor.execute('pdf-rotate-page',{page:1,direction:'right'},start,authority,()=>{});
+  await editor.execute('pdf-inspect-pages',{},first.stamp,authority,()=>{});
+  await assert.rejects(editor.execute('pdf-history',{direction:'undo'},first.stamp,{},()=>{}));
+  const reversed=await apply('undo',first.stamp);
+  assert.deepEqual(pdf.angles,[0,0,0]);
+  await assert.rejects(apply('undo'),{name:'HistoryEmptyError'});
+  assert.equal(await editor.history('redo',reversed,()=>{}),true);
+  await assert.rejects(apply('redo'),{name:'HistoryEmptyError'});
+  await view.execute(request('view.next_page'),authority);
+  await view.execute(request('page.rotate_ccw'),authority);
+  assert.deepEqual(pdf.angles,[90,270,0]);
+  const manual=await apply('undo');
+  assert.deepEqual(pdf.angles,[90,0,0]);
+  await assert.rejects(editor.history('undo',first.stamp,()=>{}));
+  assert.equal(await editor.history('undo',manual,()=>{}),true);
+  assert.deepEqual(pdf.angles,[0,0,0]);
+  await view.execute(request('edit.redo'),authority);
+  await apply('redo');
+  assert.deepEqual(pdf.angles,[90,270,0]);
+  assert.equal(calls.filter(c=>c.args.command==='edit.undo').length,3);
+  assert.equal(calls.filter(c=>c.args.command==='edit.redo').length,3);
+  assert.equal(writes.length,0);
+});
+
+test('the last async permission refresh precedes the synchronous dispatch guard for every operation',async t=>{
+  const {editor,authority,frame,calls,pdf}=await chatFixture(t);
+  const {stamp}=await editor.capture();
+  const rotated=await editor.execute('pdf-rotate-page',{page:1,direction:'right'},stamp,authority,()=>{});
+  for (const [id,args] of [['pdf-inspect-pages',{}],['pdf-go-to-page',{page:2}],
+    ['pdf-rotate-page',{page:1,direction:'left'}],['pdf-history',{direction:'undo'}],['human',{}]]) {
+    let refreshed=false;
+    const check=Object.assign(()=>{throw Error('Unexpected dispatch');},{refresh:async()=>{
+      refreshed=true;throw Error('Remote withdrawal');
+    }});
+    const attempt=id==='human'?editor.history('undo',rotated.stamp,check):editor.execute(id,args,rotated.stamp,authority,check);
+    await assert.rejects(attempt,/Remote withdrawal/);
+    assert.equal(refreshed,true);
+  }
+  const check=Object.assign(()=>{throw Error('Unexpected dispatch');},{refresh:async()=>{
+    frame.contentWindow.dispatchEvent(new Event('keydown'));
+  }});
+  await assert.rejects(editor.history('undo',rotated.stamp,check),/fresh review/);
+  assert.deepEqual(pdf.angles,[90,0,0]);
+  assert.equal(pdf.page,1);
+  assert.equal(calls.filter(c=>c.args.command==='edit.undo').length,0);
 });

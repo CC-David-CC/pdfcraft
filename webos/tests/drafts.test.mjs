@@ -36,3 +36,13 @@ test('invalid resource pairs and unsupported snapshot versions are rejected',()=
   const unbound={path:null,revision:null,snapshot:{version:1,revision:'1',data:data('draft')}};
   assert.deepEqual(captureDraft(unbound),unbound);
 });
+
+test('recovery retains only a valid revision for a bound PDF, including previous unpinned drafts',()=>{
+  const row=draft('synthetic'), acceptedRevision='12345678-1234-1234-1234-123456789abc.2';
+  assert.deepEqual(captureDraft({...row,acceptedRevision}),{...row,acceptedRevision});
+  assert.deepEqual(captureDraft(row),row);
+  assert.throws(()=>captureDraft({...row,path:null,revision:null,acceptedRevision}));
+  for(const bad of [null,'',acceptedRevision+'x','12345678-1234-1234-1234-123456789abc.0']) {
+    assert.throws(()=>captureDraft({...row,acceptedRevision:bad}));
+  }
+});

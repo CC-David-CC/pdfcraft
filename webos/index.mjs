@@ -1,16 +1,23 @@
 /** Same-origin view of the real PdfCraft engine and shared account storage. */
 import './style.css';
+import {createChatEditor,watchInput} from './chat-editor.mjs';
 import {canonicalPath, createDialogs, pdfDestination} from './dialogs.mjs';
 const MAX_FILE = 128 * 1024 * 1024;
 const decimal = value => typeof value === 'string' && /^[0-9]+$/.test(value);
 const digest = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+function identity(path, version) {
+  const {sha256, acceptedRevision} = version ?? {};
+  if (!digest(sha256) || (acceptedRevision !== undefined && (typeof acceptedRevision !== 'string' ||
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.[1-9][0-9]{0,18}$/.test(acceptedRevision)))) throw Error('Invalid file revision.');
+  return {path, sha256, ...(acceptedRevision ? {acceptedRevision} : {})};
+}
 const validName = name => typeof name === 'string' && name.length > 0 && name.length <= 255 && !name.startsWith('.') && !/[\x00-\x1f/\\]/.test(name);
 const base64 = bytes => { const parts = []; for (let i = 0; i < bytes.length; i += 24576) { let text = ''; for (const value of bytes.subarray(i, i + 24576)) text += String.fromCharCode(value); parts.push(btoa(text)); } return parts.join(''); };
 
 
 
 export function mount({instanceId, sessionId, resource = null, imported = null, template = 'blank', recoveryAsCopy = false, profileId = '', files, authority, authorize, recovery = null,
-  openFile, activateFile, newDocument, importDocument, closeView, displayName = '', url, signal: parentSignal}) {
+  registerChatEditor, manualInput, openFile, activateFile, newDocument, importDocument, closeView, displayName = '', url, signal: parentSignal}) {
   if (!instanceId || !sessionId || !files || typeof authorize !== 'function') throw TypeError('PdfCraft requires explicit instance/session identity, Storage and authorization.');
   const temporary = files.temporary === true;
   const source = new URL(url, location.href); if (source.origin !== location.origin) throw Error('This PdfCraft integration requires same-origin trusted code.');
@@ -66,7 +73,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   }
   pages.append(pageNote);
   frame.addEventListener('focus', () => {pageNote.textContent = '';}, {signal:abort.signal});
-  const bindingSnapshot = () => {const binding = bindings.get(currentDocument); return Object.freeze({documentId: currentDocument, path: binding?.path ?? null, revision: binding?.sha256 ?? null, loaded});};
+  const bindingSnapshot = (includePin=true) => {const binding = bindings.get(currentDocument); return Object.freeze({documentId: currentDocument, path: binding?.path ?? null, revision: binding?.sha256 ?? null, ...(includePin ? {acceptedRevision: binding?.acceptedRevision} : {}), loaded});};
   let lastBinding = '';
   function publish(observers,value) {
     for(const listener of [...observers]){
@@ -107,8 +114,8 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     applyState(value.hostDocumentState); return value;
   }
   const target = () => ({instanceId,sessionId,documentId:currentDocument,resourceId:bindings.get(currentDocument)?.path || (currentDocument ? 'draft:'+currentDocument : null)});
-  const inspect = () => ({...target(),...bindingSnapshot(),phase,loadError,requestedPath:loaded?null:resource?.path??null,disposed,dirty:dirty(),pendingSaves:pendingDocuments.size,
-    documents:structuredClone(nativeState?.documents ?? []),files:[...bindings].map(([documentId,binding])=>({documentId,...binding})),recovery:recoveryState,needsCopy});
+  const inspect = () => ({...target(),...bindingSnapshot(false),phase,loadError,requestedPath:loaded?null:resource?.path??null,disposed,dirty:dirty(),pendingSaves:pendingDocuments.size,
+    documents:structuredClone(nativeState?.documents ?? []),files:[...bindings].map(([documentId,binding])=>({documentId,path:binding.path,sha256:binding.sha256})),recovery:recoveryState,needsCopy});
   function notify(error) {if (!disposed && error.name !== 'AbortError') status.textContent = error.message;}
   function reply(type, fields) {if (!disposed) frame.contentWindow.postMessage({type,...fields},location.origin);}
   function completion(id) {
@@ -142,7 +149,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
           // in flight. Recapture instead of attaching old content to its new base.
           if(bindings.get(documentId)!==binding){checkpointRequested=true;continue;}
           recoveryNotice('writing','Updating local recovery…');
-          await recovery.write({path:binding?.path??null,revision:binding?.sha256??null,snapshot});check();written=true;
+          await recovery.write({path:binding?.path??null,revision:binding?.sha256??null,acceptedRevision:binding?.acceptedRevision,snapshot});check();written=true;
         }
         lastCheckpoint=Date.now();
       }while(checkpointRequested&&!disposed);
@@ -184,7 +191,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       if(!loaded||!decimal(documentId)||documentId!==currentDocument||!decimal(message.revision)||!validName(message.name)||!(message.bytes instanceof ArrayBuffer)||message.bytes.byteLength>MAX_FILE||typeof message.saveAs!=='boolean'||typeof message.documentSave!=='boolean'||!['file.save','file.saveAs'].includes(message.operation))throw Error('Invalid identified PdfCraft save.');
       const original=bindings.get(documentId),resourceId=original?.path||'draft:'+documentId;
       if(await authorize(authority,{instanceId,sessionId,documentId,operation:message.operation,resourceId})!==true)throw Error('Save is not authorized.');
-      check();if((bindings.get(documentId)?.path||'draft:'+documentId)!==resourceId)throw Error('Document resource changed during save authorization.');
+      check();if(bindings.get(documentId)!==original)throw Error('Document resource changed during save authorization.');
       if(paused||pendingDocuments.has(documentId))throw Error('Wait for the pending document operation before saving.');
       pendingDocuments.add(documentId);admitted=true;changed();
       const context=await api().request('engine.execute',{command:'document.pendingSave',params:{ticket:Number(id.slice('pdfcraft-save-'.length))},doc:Number(documentId)});check();
@@ -197,12 +204,15 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       if(needsCopy&&destination===original?.path)throw Error('The saved base changed or could not be verified. Use Save As to keep this recovered copy.');
       pdfDestination(destination,ordinary ? null : original?.path);
       status.textContent=(temporary ? 'Saving in this tab…' : 'Saving to your account…');
-      const saved=await files.write(destination,new Blob([message.bytes]),destination===original?.path?original.sha256:null,{signal:abort.signal});writeReturned=true;check();
-      if(!digest(saved?.sha256))throw Error('Server save confirmation is invalid.');
+      const base=destination===original?.path ? original : null;
+      const options={signal:abort.signal,...(base?.acceptedRevision ? {previousRevision:base.acceptedRevision} : {})};
+      const receipt=await files.write(destination,new Blob([message.bytes]),base?.sha256??null,options);writeReturned=true;check();
+      const saved=identity(destination,receipt);
+      if(base?.acceptedRevision&&!saved.acceptedRevision)throw Error('Save did not confirm the new file revision. Refresh Files before continuing.');
       const acknowledgement=await api().request('engine.execute',{command:'ui.hostSaveResult',params:{ticket:Number(id.slice('pdfcraft-save-'.length)),outcome:'saved',path:destination},doc:Number(documentId)});check();
       if(acknowledgement?.saved!==true)throw Error('PdfCraft did not acknowledge this account write.');
       fileStatus((temporary ? 'Saved in this tab: ' : 'Saved to your account: ')+destination);
-      if(message.documentSave){bindings.set(documentId,{path:destination,sha256:saved.sha256});needsCopy=false;changed();}
+      if(message.documentSave){bindings.set(documentId,saved);needsCopy=false;changed();}
       done.resolve({status:'saved',path:destination,sha256:saved.sha256,committed:true,documentSave:message.documentSave});
       void settleSave().then(()=>checkpoint()).catch(notify);
     }catch(cause){
@@ -228,8 +238,8 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     canonicalPath(path);check();
     if(activateFile?.({path}))return {status:'activated',path};
     if(typeof openFile!=='function')throw Error('The Desktop account-open service is unavailable.');
-    const version=await files.version(path);check();if(!digest(version.sha256))throw Error('Invalid account-file revision.');
-    return openFile({path,sha256:version.sha256});
+    const version=await files.version(path);check();
+    return openFile(identity(path,version));
   }
   async function hostAction(command,params={}) {
     check();if(paused||!loaded)throw Error('PdfCraft document is unavailable.');
@@ -273,7 +283,14 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       let draft=null;
       if(recovery){try{draft=await recovery.load();check();}catch(error){check();recoveryNotice('failed','Local recovery unavailable: '+error.message);}}
       if(draft){
-        let changedBase=false;if(draft.path){try{changedBase=(await files.version(draft.path)).sha256!==draft.revision;}catch{changedBase=true;}check();}
+        let changedBase=false;
+        if(draft.path){
+          try{
+            const current=identity(draft.path,await files.version(draft.path));
+            changedBase=current.sha256!==draft.revision||current.acceptedRevision!==draft.acceptedRevision;
+          }catch{changedBase=true;}
+          check();
+        }
         const choice=await dialogs.recover(draft.path,changedBase);check();
         if(!choice){deferredRecovery=true;phase='recovery';retryButton.textContent='Recover draft';retryButton.hidden=false;status.textContent='Local draft retained. Choose Recover draft to review it.';readyResolve();return;}
         deferredRecovery=false;
@@ -281,19 +298,23 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
           const initial=activeState();
           const result=await openNative({command:'document.restoreSnapshot',params:{version:draft.snapshot.version,data:draft.snapshot.data,expectedRevision:initial.revision,sourcePath:recoveryAsCopy?null:draft.path},doc:Number(currentDocument)});check();
           if(!Number.isSafeInteger(result.id)||result.saved!==false)throw Error('Invalid native recovery result.');
-          currentDocument=String(result.id);if(draft.path&&!recoveryAsCopy)bindings.set(currentDocument,{path:draft.path,sha256:draft.revision});needsCopy=changedBase&&!recoveryAsCopy;
+          currentDocument=String(result.id);if(draft.path&&!recoveryAsCopy)bindings.set(currentDocument,identity(draft.path,{sha256:draft.revision,acceptedRevision:draft.acceptedRevision}));needsCopy=changedBase&&!recoveryAsCopy;
           status.textContent=needsCopy?'Recovered local draft. The saved file changed or is unavailable; use Save As.':'Recovered local draft. Changes are not saved to your account.';
         } else {await recovery.clear();check();draft=null;}
       }
       if(!draft){
         if(resource){
           canonicalPath(resource.path);if(!resource.restore&&!digest(resource.sha256))throw Error('An exact account file identity and revision are required.');
-          const opened=await files.read(resource.path);check();if(!digest(opened.sha256))throw Error('Invalid server file revision.');
-          if(!resource.restore&&opened.sha256!==resource.sha256)throw Error('This file changed before opening. Refresh Files and open it again.');
+          const opened=await files.read(resource.path);check();
+          const binding=identity(resource.path,opened);
+          if((resource.sha256!=null&&binding.sha256!==resource.sha256)||
+             (resource.acceptedRevision!=null&&binding.acceptedRevision!==resource.acceptedRevision)){
+            throw Error('This file changed before opening. Refresh Files and open it again.');
+          }
           const bytes=opened.data instanceof Blob?new Uint8Array(await opened.data.arrayBuffer()):opened.data;check();
           const result=await openNative({command:'file.open',params:{path:resource.path,data:base64(bytes)}});check();
           if(!Number.isSafeInteger(result.id))throw Error('PdfCraft did not identify the opened document.');
-          currentDocument=String(result.id);bindings.set(currentDocument,{path:resource.path,sha256:opened.sha256});fileStatus((temporary ? 'Opened in this tab: ' : 'Opened account file: ')+resource.path);
+          currentDocument=String(result.id);bindings.set(currentDocument,binding);fileStatus((temporary ? 'Opened in this tab: ' : 'Opened account file: ')+resource.path);
         }else if(imported){
           if(!validName(imported.name)||typeof imported.data!=='string'||imported.data.length>Math.ceil(MAX_FILE/3)*4)throw Error('Invalid document import.');
           await openNative({command:'file.open',params:{path:imported.name,data:imported.data,unsaved:true}});check();
@@ -446,10 +467,37 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       }catch(error){ownPause?.release();throw error;}
     }
   });
+  const chatEnabled = !temporary && typeof registerChatEditor==='function';
+  let inputEpoch;
+  if (chatEnabled) registerChatEditor(createChatEditor({
+    api, authorize,
+    context(){
+      check();
+      if(!loaded || phase!=='ready' || pending() || paused || frame.inert || !inputEpoch || needsCopy) {
+        throw Error('PDF unavailable.');
+      }
+      return {owner:target(),input:inputEpoch(),lifecycleRevision,binding:JSON.stringify(bindingSnapshot())};
+    },
+    async dispatch(command,page){
+      const bridge=api();
+      turning=true;
+      frame.inert=true;
+      pageNote.textContent='';
+      try {
+        const result=command ? await bridge.request('engine.execute',{command,params:{},doc:Number(currentDocument)})
+          : await bridge.request('ui.set',{key:'page',value:page});
+        await refresh();
+        return result;
+      } finally {
+        turning=false;
+        if (!disposed) {frame.inert=paused || !loaded;changed();}
+      }
+    }
+  }));
   function message(event){
     if(disposed||event.origin!==location.origin||event.source!==frame.contentWindow||!event.data||typeof event.data!=='object')return;
     const value=event.data;
-    if(value.type==='pdfcraft:ready'&&!nativeReady){nativeReady=true;clearTimeout(startup);void initialize().catch(notify);}
+    if(value.type==='pdfcraft:ready'&&!nativeReady){nativeReady=true;if(chatEnabled)inputEpoch=watchInput(frame,abort.signal,manualInput);clearTimeout(startup);void initialize().catch(notify);}
     if(value.type==='pdfcraft:save')void save(value);
     if(value.type==='pdfcraft:document-state'){try{applyState(value);}catch(error){notify(error);}}
     if(value.type==='pdfcraft:document-request'){
