@@ -15,7 +15,7 @@ class Element extends EventTarget {
 async function fixture({write,resource=null,authorize:policy,rejectAck=false,temporary=false,pdf=null,registerChatEditor,acceptedRevision,recovery}={}){
   const origin='https://example.test',window=new EventTarget(),authority={};
   const undo=[],redo=[];
-  let frame,dirty=true,revision=1,next=0;const pending=new Map(),calls=[],writes=[];
+  let frame,savedAngles,dirty=true,revision=1,next=0;const pending=new Map(),calls=[],writes=[];
   const state=()=>({hostDocumentVersion:1,hostOwnsDocuments:true,hostDocumentState:{active:'1',documents:[{id:'1',revision:String(revision),dirty,pendingSaves:pending.size}]}});
   const emit=value=>{const event=new Event('message');Object.defineProperties(event,{origin:{value:origin},source:{value:frame.contentWindow},data:{value}});window.dispatchEvent(event);};
   const endpoint={async request(method,args){
@@ -41,6 +41,7 @@ async function fixture({write,resource=null,authorize:policy,rejectAck=false,tem
       if(!pdf.noop && from.length){
         to.push([...pdf.angles]);
         pdf.angles=from.pop();
+        if(savedAngles)dirty=pdf.angles.some((angle,i)=>angle!==savedAngles[i]);
         revision++;
       }
       return {ran:command};
@@ -64,6 +65,7 @@ async function fixture({write,resource=null,authorize:policy,rejectAck=false,tem
       if(params.outcome==='unknown')throw Error('Unknown outcome remains pending');
       const old=pending.get(params.ticket);pending.delete(params.ticket);
       if(params.outcome==='saved')dirty=old.revision!==revision;
+      if(pdf && params.outcome==='saved' && !dirty)savedAngles=[...pdf.angles];
       return {saved:params.outcome==='saved',clean:!dirty};
     }
     if(command==='file.save'||command==='file.saveAs'){
@@ -391,6 +393,82 @@ async function chatFixture(t,options={}) {
   t.after(()=>f.view.dispose());
   return {...f,editor,pdf};
 }
+
+async function statusFixture(t,options={}) {
+  const recovery={async load(){return {path:null,revision:null,snapshot:{version:1,data:'JVBERi0'}};},
+    async write(){},async clear(){},close(){}};
+  const f=await chatFixture(t,{recovery,...options});
+  const path='Documents/Report.pdf';
+  const run=command=>f.view.execute(f.request(command,command.startsWith('file.')?{path}:{}),f.authority);
+  const chat=async(id,args)=>f.editor.execute(id,args,(await f.editor.capture()).stamp,f.authority,()=>{});
+  const local=()=>f.view.element.children.find(c=>c.tagName==='footer').children[1].textContent;
+  await run('file.saveAs');
+  await f.view.checkpoint();
+  return {...f,recovery,run,chat,local};
+}
+
+for(const viaChat of [false,true]){
+  test((viaChat?'Chat':'Human')+' PDF edits and history keep the account and recovery messages consistent',async t=>{
+    const {view,run,chat,local,status}=await statusFixture(t);
+    const step=direction=>viaChat?chat('pdf-history',{direction}):run('edit.'+direction);
+    if(viaChat)await chat('pdf-rotate-page',{page:1,direction:'right'});
+    else await run('page.rotate');
+    await view.checkpoint();
+    assert.match(status(),/unsaved changes/i);
+    assert.match(local(),/not saved to your account/i);
+    await step('undo');
+    assert.match(status(),/saved to your account/i);
+    assert.doesNotMatch(local(),/not saved/i);
+    await step('redo');
+    await view.checkpoint();
+    assert.match(status(),/unsaved changes/i);
+    assert.match(local(),/not saved to your account/i);
+  });
+}
+
+test('a delayed Save retires the old recovery notice only after confirmation, before cleanup',async t=>{
+  const saving=Promise.withResolvers(), confirmed=Promise.withResolvers();
+  const {view,recovery,run,local,status}=await statusFixture(t,{write:async(_path,_bytes,previous)=>{
+    if(previous){saving.resolve();await confirmed.promise;}
+    return {sha256:'a'.repeat(64)};
+  }});
+  await run('page.rotate');
+  await view.checkpoint();
+  const clearing=Promise.withResolvers(), release=Promise.withResolvers();
+  recovery.clear=async()=>{clearing.resolve();await release.promise;};
+  try{
+    const save=run('file.save');
+    await saving.promise;
+    assert.match(status(),/saving to your account/i);
+    assert.match(local(),/not saved/i);
+    confirmed.resolve();
+    await save;
+    const checkpoint=view.checkpoint();
+    await clearing.promise;
+    assert.match(status(),/saved to your account/i);
+    assert.doesNotMatch(local(),/not saved/i);
+    release.resolve();
+    await checkpoint;
+  }finally{confirmed.resolve();release.resolve();}
+});
+
+test('late recovery success cannot restore an obsolete warning, but a recovery failure remains visible',async t=>{
+  const {view,recovery,run,chat,local,status}=await statusFixture(t);
+  const writing=Promise.withResolvers(), release=Promise.withResolvers();
+  recovery.write=async()=>{writing.resolve();await release.promise;};
+  await run('page.rotate');
+  const pending=view.checkpoint();
+  await writing.promise;
+  try{await chat('pdf-history',{direction:'undo'});}finally{release.resolve();}
+  await pending;
+  assert.match(status(),/saved to your account/i);
+  assert.doesNotMatch(local(),/not saved/i);
+  recovery.clear=async()=>{throw Error('Cleanup failed');};
+  await assert.rejects(view.checkpoint(),/Cleanup failed/);
+  await run('edit.redo');
+  assert.match(local(),/Cleanup failed/);
+  assert.match(status(),/unsaved changes/i);
+});
 
 test('chat navigation and rotation are bound to a single current page with no save or public editor handle',async t=>{
   const grants=[];

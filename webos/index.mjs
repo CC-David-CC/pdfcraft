@@ -96,9 +96,12 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   let cleanMessage = '';
   const unsaved = 'Unsaved changes. Use Save to keep your edits.';
   function fileStatus(message) {
+    // Save or Undo can reach the saved revision before local recovery catches up.
+    const edited = dirty();
+    if (!edited && recoveryState === 'stored') recoveryStatus.textContent = '';
     if (message) cleanMessage = message;
     else if (!cleanMessage || (status.textContent !== cleanMessage && status.textContent !== unsaved)) return;
-    const text = dirty() ? unsaved : cleanMessage;
+    const text = edited ? unsaved : cleanMessage;
     if (status.textContent !== text) status.textContent = text;
   }
   function applyState(value) {
@@ -156,7 +159,10 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       return written;
     };
     const work=capture().then(written=>{
-      if(sequence===checkpointSequence&&typeof written==='boolean')recoveryNotice(written?'stored':'ready',written?'Local recovery draft updated in this browser. Not saved to your account.':'');
+      if (sequence===checkpointSequence && typeof written==='boolean') {
+        recoveryNotice(written?'stored':'ready', written && dirty()
+          ? 'Local recovery draft updated in this browser. Not saved to your account.' : '');
+      }
     },error=>{
       if(sequence===checkpointSequence)recoveryNotice('failed','Local recovery unavailable: '+error.message+' Keep this window open and save your work.');throw error;
     });
