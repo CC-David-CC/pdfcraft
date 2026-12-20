@@ -2008,9 +2008,15 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
             Some(JobQueue::new(app.host.jobs_shared().clone(), wake, QueueOptions { name: "text-layers", ..QueueOptions::default() }));
     }
     let (visible_pages, rest_pages) = text_demand(view, out.visible.clone(), chosen == QuickTool::Hand);
+    let jump_was_pending = view.view.go_to.is_some();
     view.want_text(&app.session, &visible_pages, &rest_pages);
 
     find_bar(view, info.pages.len(), rect, tool == QuickTool::EditText && can_modify, ui);
+    // Page layout ran before the text queue and search bar. A match can change the
+    // page number now, but its requested position is only applied on the next pass.
+    if !jump_was_pending && view.view.go_to.is_some() {
+        ui.ctx().request_repaint();
+    }
     // The clipboard is read when Paste is invoked, so its menu stays enabled while the document is open.
     let can_paste_image = true;
     let doc = app.session.get(doc_id)?;

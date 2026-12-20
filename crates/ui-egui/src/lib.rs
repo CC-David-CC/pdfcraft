@@ -442,6 +442,8 @@ pub struct PdfCraftApp {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) print_tasks: print_ui::PrintTasks,
     pub palette_open: bool,
+    #[cfg(target_arch = "wasm32")]
+    palette_typing: Option<app::PaletteTyping>,
     pub all_tools_expanded: bool,
     /// The All tools view fills the workspace (its sidebar's expand button).
     pub all_tools_full: bool,

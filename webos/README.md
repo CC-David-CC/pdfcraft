@@ -140,7 +140,7 @@ The desktop assembly must register the provider and include the screenshot and
 render tools in its image response budget. Building this repository alone does
 not change a running WebOS installation.
 
-## Development build
+## Browser builds
 
 Use the toolchain pinned in `webos/rust-toolchain.toml`, Trunk 0.21.14 and the locked
 wasm-bindgen version. Make locked dependencies available from the reviewed local
@@ -163,10 +163,34 @@ python3 webos/build.py \
   --egui-origin "$EGUI_LOCAL_ORIGIN" --jobs 2
 ```
 
-The development build retains the complete native app/worker/font graph and
-required model inputs, without a release optimization pass. The output receipt
-identifies the exact reviewed source, tool versions, inputs and every public file
-hash. Building an artifact is separate from browser/account qualification.
+The default is development. It retains the native editor, OCR worker, fonts,
+translations and models. Use the command above with a new output directory and
+append `--profile release` for the optimized browser build.
+
+The release build uses the same pinned dependencies and model licences. Use
+absolute build paths without whitespace, symlinks or equals signs. Start with
+empty `wasm32-unknown-unknown/release` and `wasm-bindgen/release` directories
+under the target directory, or let the builder create them. Use the supplied
+Cargo configuration without external profile or build overrides.
+
+The browser editor and OCR worker both use Cargo release with size optimization
+`z`, fat LTO, one code generation unit, abort on panic and no incremental
+compilation. Target-specific path remapping retains the tracked SIMD setting.
+The native registry generator and OCR worker link hook keep their usual host
+profiles. Trunk runs offline in release mode with minification disabled.
+Both WebOS links disable its implicit Binaryen pass, so this recipe needs no
+additional optimizer. Standalone Trunk builds use their own HTML.
+
+The release receipt records the verified Cargo settings and both module names.
+The builder checks release compiler flags and compares the linked WebAssembly
+bytes against wasm-bindgen output. Every build records its source, tool versions,
+inputs and public file hashes. Browser and account qualification remain separate.
+
+Run the offline packaging tests from the repository root.
+
+```sh
+python3 -IB -m unittest discover -s webos/tests -p 'test_build.py'
+```
 
 The parent Craft integration guide and running log record shared lessons and
 selected whole-system results. This application's transport tests use synthetic
@@ -212,3 +236,23 @@ These workflows passed in Chromium 141 with Intel UHD 620 graphics and with
 SwiftShader software rendering. Tests used 1366 px desktop and emulated
 390 px touch layouts on both renderers, plus an 820 px software layout.
 Physical phone testing and broader compatibility remain open.
+
+## Search and page turns
+
+Use Ctrl+F or the magnifier in a compact window to search the open PDF.
+The command palette stays on Ctrl+K. A quick first letter stays in the
+same search, including an immediate Backspace correction. The editor
+drops pending search text if focus leaves, the file changes or the person
+cancels. If a phrase has no command match,
+choose the row that searches the document. Run the following local browser
+check with Playwright and sandboxed Chromium. It checks the visible highlight
+before querying the editor because an inspection can itself trigger a repaint.
+
+```sh
+python3 -IB webos/tests/find_browser.py --site "$PDFCRAFT_SITE" --chromium "$CHROMIUM"
+```
+
+An inspection can wait up to 1.5 seconds for a pending Next or Previous
+page tap. A write during navigation is refused before it can change the PDF.
+Inspect the current document again before deciding on another edit. Never
+automatically repeat an unconfirmed edit or save.

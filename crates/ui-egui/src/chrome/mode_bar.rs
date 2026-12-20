@@ -75,7 +75,10 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     return;
                 }
                 app.history_menu(ui, compact_history);
-                if compact_search {
+                if compact_search && history && cfg!(target_arch = "wasm32") {
+                    // The single magnifier searches this PDF. Command search stays in View and on Ctrl+K.
+                    IconButton::command(IconId::new("search"), "edit.find").label(tl!("Find")).show(ui);
+                } else if compact_search {
                     IconButton::command(IconId::new("search"), "view.palette").label(tl!("Find tools and commands")).show(ui);
                 } else {
                     CommandSearch::new("view.palette", tl!("Find tools and commands")).show(ui);
@@ -114,7 +117,41 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if app.palette_open {
         let ctx = ui.ctx().clone();
         let entries = palette_entries(app, &ctx);
-        CommandPalette::new(tl!("Find tools and commands"), &entries, Bind::bound(&mut app.palette_open)).show(ui);
+        let active = app.active_ids().filter(|_| cfg!(target_arch = "wasm32"));
+        let palette = CommandPalette::new(tl!("Find tools and commands"), &entries, Bind::bound(&mut app.palette_open));
+        // Keep command matches first. Only an explicit pick passes the literal query to Find.
+        let palette = if active.is_some() {
+            palette.fallback(craft::ui::runtime::env::WordTemplate::new(tl!("Find “{text}” in PDF")))
+        } else {
+            palette
+        };
+        #[cfg(target_arch = "wasm32")]
+        let focus_before = ctx.memory(|memory| memory.focused());
+        let shown = palette.show(ui);
+        // The modal focuses its search field after layout. Web IME ownership is
+        // resolved at pass start, so publish its caret before the next key.
+        #[cfg(target_arch = "wasm32")]
+        if app.palette_open && ctx.memory(|memory| memory.focused()).is_some_and(|id| Some(id) != focus_before) {
+            if let Some(pending) = app.palette_typing.as_mut().filter(|p| p.field.is_none()) {
+                pending.field = ctx.memory(|memory| memory.focused());
+            }
+            if craft::ui::runtime::frame::discardable(&ctx) {
+                craft::ui::runtime::frame::discard_pass(&ctx, "command search gained keyboard focus");
+            } else {
+                ctx.request_repaint();
+            }
+        }
+        if let (Some((index, _)), Some(text)) = (active, shown.fallback) {
+            let view = &mut app.views[index];
+            view.open_find();
+            if let Some(find) = view.find.as_mut() {
+                find.in_panel = false;
+                find.replacing = false;
+                find.query = text;
+            }
+            view.rerun_find();
+            ctx.request_repaint();
+        }
     }
 }
 

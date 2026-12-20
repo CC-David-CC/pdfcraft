@@ -423,6 +423,131 @@ async function chatFixture(t,options={}) {
   return {...f,editor,pdf};
 }
 
+async function navigationFixture(t) {
+  const issued=[], dispatched=[], gate=Promise.withResolvers(), entered=Promise.withResolvers();
+  const f=await chatFixture(t,{authorize:(candidate,target)=>{
+    if(target.operation==='pdfcraft-mcp'){
+      issued.push(candidate);
+      candidate.onAuthorize?.();
+    }
+    return !candidate.denied;
+  }});
+  f.pdf.page=2;
+  const signal=new AbortController(), writer=await f.editor.openWriter(signal.signal,()=>true,()=>{});
+  const native=f.endpoint.request.bind(f.endpoint);
+  f.endpoint.request=async(method,params)=>{
+    if(method==='ui.mcp'){
+      dispatched.push(params);
+      assert.equal(params.documentId,'1');
+      const view=await native('ui.state');
+      return params.name==='ui_state'?view:{doc:1,currentPage:view.active.page};
+    }
+    if(['view.next_page','view.previous_page'].includes(params?.command)){
+      entered.resolve();
+      await gate.promise;
+    }
+    return native(method,params);
+  };
+  const pages=f.view.element.children.find(node=>node.className==='webos-pdfcraft-pages');
+  const tap=label=>pages.children.find(n=>n.textContent===label).dispatchEvent(new Event('click'));
+  const send=(name,candidate={},valid=()=>{})=>writer.write('pdfcraft-mcp',{name,arguments:{}},candidate,valid);
+  t.after(()=>gate.resolve());
+  return {...f,signal,issued,dispatched,gate,entered:entered.promise,tap,send};
+}
+
+test('linked PDF reads wait for the actual Next or Previous turn and dispatch once on the settled page',async t=>{
+  for(const [label,name,page] of [['Next page','ui_state',3],['Previous page','doc_inspect',1]]){
+    const f=await navigationFixture(t), grant={};
+    f.tap(label);
+    if(page===1)await f.entered;
+    const reply=f.send(name,grant);
+    await f.entered;
+    assert.equal(f.frame.inert,true);
+    assert.deepEqual(f.dispatched,[]);
+    f.gate.resolve();
+    const result=await reply;
+    assert.equal(result.isError,false);
+    const data=JSON.parse(result.content[0].text);
+    assert.equal(data.active?.page??data.currentPage,page);
+    assert.deepEqual(f.issued,[grant]);
+    await assert.rejects(f.send(name,grant));
+    assert.deepEqual(f.dispatched.map(d=>d.name),[name]);
+    assert.equal((await f.send('doc_info')).isError,false);
+  }
+});
+
+test('overlapping edits, navigation and saves are refused immediately with a consumed grant and no replay',async t=>{
+  const f=await navigationFixture(t);
+  f.tap('Next page');
+  await f.entered;
+  for(const name of ['page_rotate','page_show','doc_save_copy','edit_undo','ui_click']){
+    const grant={};
+    const refused=await Promise.race([f.send(name,grant),new Promise(resolve=>setImmediate(resolve))]);
+    assert.equal(refused?.isError,true,name);
+    assert.match(refused.content[0].text,/not run/i);
+    assert.equal(f.issued.at(-1),grant);
+    await assert.rejects(f.send(name,grant));
+  }
+  await assert.rejects(f.send('page_rotate',{denied:true}));
+  f.gate.resolve();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(f.dispatched,[]);
+  assert.deepEqual(f.writes,[]);
+  assert.equal((await f.send('ui_state')).isError,false);
+});
+
+test('cancellation, input, revision changes or another page action invalidate a waiting read',async t=>{
+  for(const change of ['session','request','input','revision','turn','binding','denied']){
+    const f=await navigationFixture(t);
+    f.tap('Next page');
+    await f.entered;
+    let cancelled=false;
+    const stopped=f.send('ui_state',{denied:change==='denied'},()=>assert.equal(cancelled,false))
+      .then(result=>result.isError,()=>true);
+    if(change==='session')f.signal.abort();
+    if(change==='request')cancelled=true;
+    if(change==='input')f.frame.contentWindow.dispatchEvent(new Event('keydown'));
+    if(change==='revision')await f.endpoint.request('ui.documentHost',{command:'test.edit'});
+    if(change==='turn')f.tap('Previous page');
+    if(change==='binding')await f.view.execute(f.request('file.saveAs',{path:'Documents/Replacement.pdf'}),f.authority);
+    f.gate.resolve();
+    assert.equal(await stopped,true,change);
+    assert.equal(f.dispatched.length,0,change);
+  }
+});
+
+test('a change during authorization after navigation still blocks the read',async t=>{
+  const f=await navigationFixture(t);
+  f.tap('Previous page');
+  await f.entered;
+  const reply=f.send('ui_state',{onAuthorize:()=>f.emit({type:'pdfcraft:document-state',
+    active:'1',documents:[{id:'1',revision:'2',dirty:true,pendingSaves:0}]})});
+  f.gate.resolve();
+  await assert.rejects(reply,/changed/);
+  assert.equal(f.issued.length,1);
+  assert.deepEqual(f.dispatched,[]);
+});
+
+test('only plain navigation may delay a read, never a Rotate confirmation',async t=>{
+  const f=await navigationFixture(t);
+  f.tap('Rotate page…');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.view.element.children.at(-1).dataset.kind,'rotate');
+  await assert.rejects(f.send('ui_state'),/unavailable/);
+  assert.deepEqual(f.dispatched,[]);
+});
+
+test('a stalled page turn expires without a late dispatch or an automatic retry',async t=>{
+  const f=await navigationFixture(t);
+  f.tap('Next page');
+  await f.entered;
+  const refusal=await f.send('ui_state');
+  assert.equal(refusal.isError,true);
+  f.gate.resolve();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(f.dispatched,[]);
+});
+
 async function statusFixture(t,options={}) {
   const recovery={async load(){return {path:null,revision:null,snapshot:{version:1,data:'JVBERi0'}};},
     async write(){},async clear(){},close(){}};

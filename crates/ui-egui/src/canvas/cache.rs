@@ -159,6 +159,11 @@ impl DocView {
                 TextOutcome { cut: out.warnings.contains(&pdfcraft_render::RenderWarning::ContentTruncated), text: out.text, error: out.error }
             });
         }
+        // The browser host has no worker lanes. Drive one text layer per pass so Find
+        // and selection can progress without extracting the entire PDF in one frame.
+        // Completion wakes the view to collect the result on its next pass.
+        #[cfg(target_arch = "wasm32")]
+        queue.run_inline(1);
     }
 
     /// Drop text layers nothing can still need. Keep visible, selected and matched pages plus

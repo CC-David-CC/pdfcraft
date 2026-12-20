@@ -107,7 +107,7 @@ const sameTarget=(a,b)=>a.binding===b.binding && ['instanceId','sessionId','docu
 
 /** Only the desktop can issue a one-use write grant. A human may edit while
  * linked. Re-inspection advances the writer after a revision change. */
-export function pdfWriter({read,context,authorize,dispatch,saveCopy}) {
+export function pdfWriter({read,context,authorize,dispatch,saveCopy,pageTurn}) {
   const used=new WeakSet();
   return async function openWriter(signal,attached,check) {
     let previous=await read(),busy=false;
@@ -123,13 +123,34 @@ export function pdfWriter({read,context,authorize,dispatch,saveCopy}) {
       active();
       busy=true;
       try {
+        const turn=pageTurn?.();
+        if (turn) {
+          requireCurrent(sameTarget(previous,turn));
+          // Only an inspection can follow an already running Next/Previous.
+          // Check the per-call grant even while the native view is inert.
+          const safe=(inspect.has(name) || windowReads.has(name)) && previous.revision===turn.revision;
+          const deadline=Date.now()+1500;
+          for (let i=0; safe && !turn.finished && !turn.stale && turn.untouched() && i<60 && Date.now()<deadline; i++) {
+            await new Promise(resolve=>setTimeout(resolve,25));
+            active();
+          }
+          if (!safe || !turn.finished || !turn.verified || turn.stale || !turn.untouched() || Date.now()>deadline) {
+            // The host also requires the one-use grant for a pre-dispatch refusal.
+            requireCurrent(await authorize(candidate,{...turn.owner,operation})===true);
+            active();
+            return refused('The request was not run. Check the PDF after page navigation finishes.');
+          }
+        }
         const before=await read();
         active();
         requireCurrent(sameTarget(previous,before));
+        if (turn) requireCurrent(before.input===turn.input && before.revision===turn.revision &&
+          before.lifecycleRevision===turn.finished);
         requireCurrent(await authorize(candidate,{...before.owner,operation})===true);
         const guard=()=>{
           active();
           const target=context();
+          if (turn) requireCurrent(target.lifecycleRevision===turn.finished);
           requireCurrent(sameTarget(before,target) && before.input===target.input);
         };
         guard();

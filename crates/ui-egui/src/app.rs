@@ -29,6 +29,8 @@ mod commands;
 mod control;
 mod files;
 mod frame;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use frame::PaletteTyping;
 mod input;
 mod keys;
 mod links;
@@ -370,6 +372,8 @@ impl PdfCraftApp {
             spooler: None,
             two_sided_source: None,
             palette_open: false,
+            #[cfg(target_arch = "wasm32")]
+            palette_typing: None,
             all_tools_expanded: false,
             all_tools_full: false,
             all_tools_query: String::new(),

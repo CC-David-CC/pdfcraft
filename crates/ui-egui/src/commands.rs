@@ -563,7 +563,19 @@ impl PdfCraftApp {
                     view.page_input_reselect = true;
                 }
             }
-            "view.palette" => self.palette_open = !self.palette_open,
+            "view.palette" => {
+                self.palette_open = !self.palette_open;
+                // A keyboard command may run after the mode bar has drawn. Lay out
+                // its modal before a fast typist sends the first letter.
+                #[cfg(target_arch = "wasm32")]
+                if self.palette_open {
+                    if craft::ui::runtime::frame::discardable(ctx) {
+                        craft::ui::runtime::frame::discard_pass(ctx, "open command search");
+                    } else {
+                        ctx.request_repaint();
+                    }
+                }
+            }
             "view.zoom.actual_size"
             | "view.zoom.page_level"
             | "view.zoom.fit_width"

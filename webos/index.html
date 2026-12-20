@@ -4,9 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>PdfCraft</title>
-    <link data-trunk rel="rust" href="../apps/pdfcraft-web/Cargo.toml" data-bin="pdfcraft-web" />
+    <link data-trunk rel="rust" data-wasm-opt="0" href="../apps/pdfcraft-web/Cargo.toml" data-bin="pdfcraft-web" />
     <!-- Recognises text off the page's thread (crates/ui-egui/src/workflows/ocr_web.rs). -->
-    <link data-trunk rel="rust" href="../apps/pdfcraft-ocr-worker/Cargo.toml" data-type="worker" data-loader-shim data-bindgen-target="web" />
+    <link data-trunk rel="rust" data-wasm-opt="0" href="../apps/pdfcraft-ocr-worker/Cargo.toml" data-type="worker" data-loader-shim data-bindgen-target="web" />
     <style>
       html, body { margin: 0; height: 100%; overflow: hidden; background: #f1f1f3; }
       canvas { width: 100%; height: 100%; display: block; outline: none; }

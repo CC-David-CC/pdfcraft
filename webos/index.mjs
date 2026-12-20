@@ -61,7 +61,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   });
   const activeState = () => nativeState?.documents.find(document => document.id === currentDocument);
   const dirty = () => loaded && !!nativeState?.documents.some(document => document.dirty);
-  let turning = false;
+  let turning = false, navigation;
   const documentBusy = () => pendingDocuments.size > 0 || !!nativeState?.documents.some(document => document.pendingSaves > 0) || commandPending > 0 || initializing || dialogs.active;
   const pending = () => turning || documentBusy();
   for (const [label, action] of [['Previous page','view.previous_page'],['Next page','view.next_page'],['Rotate page…','rotate']]) {
@@ -98,7 +98,9 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     pages.hidden = !loaded;
     pages.setAttribute('aria-disabled',String(paused || pending()));
   }
-  function changed({invalidateClose = true} = {}) {
+  function changed({invalidateClose = true, turn} = {}) {
+    // Only this page control's own pending/settled transitions are harmless.
+    if (navigation && navigation !== turn) navigation.stale = true;
     if (disposed) return; lifecycleRevision++; if (invalidateClose) closeIntent = null;
     pageAvailability();
     const binding = bindingSnapshot(), fingerprint = JSON.stringify(binding);
@@ -187,14 +189,14 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     void work.finally(()=>{if(checkpointRunning===work)checkpointRunning=null;}).catch(()=>{});
     return work;
   }
-  async function nativeCommand(command,params={},doc=currentDocument) {
+  async function nativeCommand(command,params={},doc=currentDocument,turn) {
     check();if(paused)throw Error('PdfCraft is paused while the desktop ends this session.');
-    commandPending++;changed();
+    commandPending++;changed({turn});
     try {
       const result=await api().request('engine.execute',{command,params,...(doc?{doc:Number(doc)}:{})});check();
       if(result?.pendingSave){const saved=await completion('pdfcraft-save-'+result.pendingSave).promise;check();await settleSave();return saved;}
       await refresh();return result;
-    } finally {commandPending--;if(!disposed){changed();if(loaded)scheduleCheckpoint();}}
+    } finally {commandPending--;if(!disposed){changed({turn});if(loaded)scheduleCheckpoint();}}
   }
   async function settleSave() {
     // A host acknowledgement is applied by the next native frame. Do not clear
@@ -365,6 +367,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   // Their arguments cannot specify a page. Freeze pointer/keyboard input while
   // the user confirms and recheck the native target after authorization.
   async function turnPage(action) {
+    if (navigation) navigation.stale = true;
     if (disposed || !loaded || paused || pending()) return;
     const owner = target();
     const run = (command,guard) => execute({...owner,command,args:{}},authority,guard);
@@ -384,10 +387,19 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       }
       return {page:active.page,count:doc.pages,revision:activeState().revision};
     }
+    // Record only a plain UI page turn. Chat availability must never gate
+    // the human control (e.g. an unfinished composition inside the frame).
+    if (!rotate && inputEpoch) {
+      try {
+        const start = chatContext();
+        navigation = {...start,revision:activeState().revision,untouched:()=>inputEpoch()===start.input};
+      } catch { navigation = undefined; }
+    }
+    const turn = navigation;
     turning = true;
     frame.inert = true;
     clearPageNote();
-    changed();
+    changed({turn});
     try {
       const before = await current();
       const {page,count} = before;
@@ -415,17 +427,22 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
         confirmPage(page, 'Page ' + page + (command === 'page.rotate' ? ' rotated right.' : ' rotated left.'));
       } else {
         const forward = action === 'view.next_page';
-        if (forward ? page < count : page > 1) await run(action,guard);
+        const move = forward ? page < count : page > 1;
+        if (move) await run(action,guard);
         // Native navigation can turn a whole spread in two-page view.
         const now = await current();
         confirmPage(now.page, 'Page ' + now.page + ' of ' + now.count + '.');
+        if (turn) turn.verified = now.revision === turn.revision && now.count === count &&
+          (!move || (forward ? now.page > page : now.page < page));
       }
     } catch (error) {
       if (!disposed) pageNote.textContent = /^page[.]rotate(?:_ccw)? is unavailable$/.test(error.message)
         ? 'Rotation is unavailable. Check the PDF editing permissions.' : error.message;
     } finally {
+      navigation = undefined;
       turning = false;
       if (!disposed) {frame.inert = paused || !loaded; changed();}
+      if (turn) turn.finished = lifecycleRevision;
     }
   }
   // Only the controls above can provide the additional pre-dispatch check.
@@ -452,7 +469,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     if(command==='file.saveAs')pdfDestination(args.path,bindings.get(currentDocument)?.path);
     if(args.path&&command==='file.save')canonicalPath(args.path);
     if(command==='file.save'&&!bindings.has(currentDocument)&&!args.path)throw Error('Save As requires an explicit account-relative path.');
-    return nativeCommand(command,args);
+    return nativeCommand(command,args,currentDocument,guard && navigation);
   }
   async function requestClose() {
     check();closeIntent=null;if(!loaded)return !pending();await refresh();
@@ -531,6 +548,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   }
   if (chatEnabled) registerChatEditor(Object.freeze({
     openWriter:pdfWriter({read:readWriterState,context:chatContext,authorize,saveCopy:saveWriterCopy,
+      pageTurn:()=>navigation,
       dispatch:request=>api().request('ui.mcp',request)}),
     ...createChatEditor({
       api,authorize,context:chatContext,

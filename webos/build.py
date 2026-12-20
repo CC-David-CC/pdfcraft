@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Build a reviewed PdfCraft development browser graph into a new external directory."""
+"""Build a reviewed PdfCraft browser graph into a new external directory."""
 import argparse
 import hashlib
 from html.parser import HTMLParser
 import json
+import mmap
 import os
 from pathlib import Path
 import shutil
@@ -11,6 +12,124 @@ import subprocess
 import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
+PROFILES = ('development', 'release')
+BROWSER_CRATES = ('pdfcraft-web', 'pdfcraft-ocr-worker')
+SIMD = ['-C', 'target-feature=+simd128']
+WASM_RELEASE = {
+    'CARGO_PROFILE_RELEASE_OPT_LEVEL': 'z',
+    'CARGO_PROFILE_RELEASE_LTO': 'fat',
+    'CARGO_PROFILE_RELEASE_CODEGEN_UNITS': '1',
+    'CARGO_PROFILE_RELEASE_PANIC': 'abort',
+}
+
+
+def release_flags(env, target):
+    home = Path(env.get('HOME') or Path.home())
+    cargo = Path(env.get('CARGO_HOME') or home/'.cargo')
+    # Trunk invokes Cargo in the web app directory. Keep the tracked SIMD flags,
+    # and refuse a second source of profile, compiler or target settings.
+    directories = [cargo, *(p/'.cargo' for p in (*ROOT.parents, ROOT, ROOT/'apps'))]
+    directories.extend(ROOT/'apps'/name/'.cargo' for name in BROWSER_CRATES)
+    for directory in directories:
+        for name in ('config', 'config.toml'):
+            path = directory/name
+            if not path.is_file():
+                continue
+            config = tomllib.loads(path.read_text())
+            if path == ROOT/'.cargo/config.toml':
+                if config.pop('target', None) != {'wasm32-unknown-unknown': {'rustflags': SIMD}}:
+                    raise ValueError('Review the changed PdfCraft WASM target flags')
+            if {'profile', 'include', 'build', 'target'} & config.keys():
+                raise ValueError('Use Cargo configuration without profile, include, build or target overrides')
+    for directory in (target/'wasm32-unknown-unknown/release', target/'wasm-bindgen/release'):
+        if directory.exists() and any(directory.iterdir()):
+            raise ValueError('Use fresh Cargo and wasm-bindgen browser release directories')
+
+    # Target-specific flags append to .cargo/config.toml. Global encoded flags
+    # would replace +simd128 and also apply to the native worker-link hook.
+    roots = [(home, 'build'), (cargo, 'cargo'), (env.get('RUSTUP_HOME') or home/'.rustup', 'rustup'),
+             (Path(env['RUSTC']).resolve().parent.parent, 'toolchain'), (ROOT, 'source'), (target, 'target'),
+             (env['CRAFT_FONTS_DIR'], 'fonts'), (env['CRAFT_I18N_DIR'], 'translations')]
+    paths = {}
+    for source, label in roots:
+        path = Path(source)
+        if not path.is_absolute() or path == path.parent or path.resolve() != path or any(c.isspace() or c == '=' for c in str(path)):
+            raise ValueError('Use absolute direct build paths without whitespace or equals signs')
+        paths[str(path)] = label
+    # rustc uses the last matching prefix, so put specific paths last.
+    return [f'--remap-path-prefix={path}=/webos/{paths[path]}' for path in sorted(paths, key=len)]
+
+
+def cargo_settings(env):
+    # The pinned nightly reports effective individual settings, including typed
+    # environment values. Query from the same working directory as Trunk.
+    settings = {}
+    for key in ('opt-level', 'lto', 'codegen-units', 'panic'):
+        raw = subprocess.check_output(['cargo', '--locked', '--offline', '-Zunstable-options', 'config', 'get',
+                                       'profile.release.'+key, '--format=json'], cwd=ROOT/'apps/pdfcraft-web', env=env)
+        settings.update(json.loads(raw)['profile']['release'])
+    if settings != {'opt-level': 'z', 'lto': 'fat', 'codegen-units': 1, 'panic': 'abort'}:
+        raise ValueError('Cargo did not accept the reviewed release profile')
+    return settings
+
+
+def verify_wasm_paths(path, flags, name):
+    # Rust remaps source locations, but a literal env! value can still
+    # carry the original path into the delivered browser module.
+    private = (b'/home/', b'/Users/', b'/root/', b'/tmp/', b'.local/state/webos-')
+    mappings = [flag.split('=', 2) for flag in flags]
+    public = {os.fsencode(dest) for _, _, dest in mappings}
+    roots = {os.fsencode(source) for _, source, _ in mappings}
+    with path.open('rb') as linked, mmap.mmap(linked.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        for marker in (*private, *(roots - public)):
+            offset = data.find(marker)
+            while offset != -1:
+                # A short mount such as /cargo also occurs inside /webos/cargo.
+                if offset < 6 or data[offset-6:offset] != b'/webos' or b'/webos'+marker not in public:
+                    raise ValueError('Private build path in release module '+name)
+                offset = data.find(marker, offset+len(marker))
+
+
+def verify_release(target, output, flags):
+    # Check the pinned Cargo fingerprints and both outputs, including the
+    # worker that the post-build hook renames by content.
+    cargo = target/'wasm32-unknown-unknown/release'
+    bindgen = target/'wasm-bindgen/release'
+    checked = set()
+    for name in BROWSER_CRATES:
+        fingerprints = list((cargo/'build'/name).glob('*/fingerprint/bin-'+name+'.json'))
+        if (len(fingerprints) != 1 or not (cargo/(name+'.wasm')).is_file()
+                or json.loads(fingerprints[0].read_text()).get('rustflags') != SIMD + flags):
+            raise ValueError('Expected the release compiler flags for '+name)
+        files = list(output.glob(name+'-*_bg.wasm'))
+        if len(files) != 1:
+            raise ValueError('Expected one linked browser module for '+name)
+        with (bindgen/(name+'_bg.wasm')).open('rb') as source, files[0].open('rb') as linked:
+            if hashlib.file_digest(source, 'sha256').digest() != hashlib.file_digest(linked, 'sha256').digest():
+                raise ValueError('Linked browser module differs from the release output for '+name)
+        verify_wasm_paths(files[0], flags, name)
+        checked.add(files[0])
+    if {p for p in output.rglob('*') if p.suffix.lower() == '.wasm'} != checked:
+        raise ValueError('Unexpected release WASM module')
+
+
+def build_browser(output, target, env, tools, profile):
+    options = ['--cargo-profile', 'dev']
+    if profile == 'release':
+        flags = release_flags(env, target)
+        env = env | WASM_RELEASE | {'CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS': ' '.join(flags)}
+        settings = cargo_settings(env)
+        options = ['--release', '--offline', '--minify=false']
+    elif profile != 'development':
+        raise ValueError('Unknown browser build profile')
+    subprocess.run(['trunk', 'build', '--locked', '--skip-version-check', '--color', 'never', *options,
+                    '--dist', str(output), '--public-url', './', str(ROOT/'webos/index.html')],
+                   cwd=ROOT/'apps/pdfcraft-web', env=env, check=True)
+    if profile == 'release':
+        verify_release(target, output, flags)
+        tools['buildConfiguration'].update(trunkRelease=True, trunkMinify=False, wasmOpt=False, remapSourcePaths=True,
+                                           targetRustflags=SIMD, wasmProfile=WASM_RELEASE, cargoRelease=settings,
+                                           verifiedModules=list(BROWSER_CRATES))
 
 
 def git(root, *args):
@@ -92,7 +211,12 @@ def copy_licence_documents(directory, notices, *, declared_licence_directory=Fal
             shutil.copy2(path, dest)
 
 
-def finalize(output, fonts, translations, models, tools, *, compiled_source_commit=None):
+def finalize(output, fonts, translations, models, tools, *, compiled_source_commit=None, profile='development'):
+    packaging_commit = git(ROOT, 'rev-parse', 'HEAD')
+    if profile not in PROFILES or profile == 'release' and (
+            compiled_source_commit not in (None, packaging_commit)
+            or tools['buildConfiguration'].get('verifiedModules') != list(BROWSER_CRATES)):
+        raise ValueError('The release must verify both modules built from the selected commit')
     html = (output/'index.html').read_text()
     modules = InlineModules(html).modules
     if len(modules) != 1:
@@ -134,10 +258,9 @@ def finalize(output, fonts, translations, models, tools, *, compiled_source_comm
             files.append({'path': path.relative_to(output).as_posix(), 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()})
     if sum(f['path'].endswith('.wasm') for f in files) != 2 or 'name="pdfcraft-ocr-worker"' not in (output/'index.html').read_text():
         raise ValueError('The native app and OCR worker graph must both be present')
-    packaging_commit = git(ROOT, 'rev-parse', 'HEAD')
     receipt = {'schema': 'webos-component-build/1', 'component': 'pdfcraft', 'sourceCommit': compiled_source_commit or packaging_commit,
                'packagingSourceCommit': packaging_commit,
-               'profile': 'development', 'tools': tools, 'buildInputs': verify_inputs(fonts, translations),
+               'profile': profile, 'tools': tools, 'buildInputs': verify_inputs(fonts, translations),
                'cargoLockSHA256': hashlib.sha256((ROOT/'Cargo.lock').read_bytes()).hexdigest(), 'files': files,
                'totalBytes': sum(f['bytes'] for f in files), 'qualification': 'Built native browser graph; account/browser acceptance is separate'}
     receipt['buildInputs']['models']=[{'file':e['file'],'sha256':e['sha256'],'licence':e['licence']} for e in entries]
@@ -150,6 +273,7 @@ def main():
     for name in ['output', 'target-dir', 'fonts', 'translations', 'models', 'craft-libs-origin', 'egui-origin']:
         parser.add_argument('--'+name, type=Path, required=True)
     parser.add_argument('--jobs', type=int, choices=range(1, 9), default=2)
+    parser.add_argument('--profile', choices=PROFILES, default='development')
     args = parser.parse_args()
     output, target = external(args.output), external(args.target_dir)
     if output.exists() or output.is_relative_to(target) or target.is_relative_to(output):
@@ -164,6 +288,12 @@ def main():
     env = dict(os.environ, RUSTUP_TOOLCHAIN=channel, CARGO_TARGET_DIR=str(target), CARGO_BUILD_JOBS=str(args.jobs),
                CARGO_PROFILE_DEV_DEBUG='0', CARGO_NET_OFFLINE='true', PDFCRAFT_SYSTEM_FONTS='0',
                CRAFT_FONTS_DIR=str(args.fonts), CRAFT_FONTS_REQUIRED='1', CRAFT_I18N_DIR=str(args.translations), CRAFT_I18N_REQUIRED='1')
+    if args.profile == 'release':
+        env['CARGO_INCREMENTAL'] = '0'
+        for key in list(env):
+            if key.startswith(('TRUNK_', 'CARGO_PROFILE_', 'CARGO_BUILD_', 'CARGO_TARGET_')) and key not in (
+                    'CARGO_PROFILE_DEV_DEBUG', 'CARGO_BUILD_JOBS', 'CARGO_TARGET_DIR'):
+                del env[key]
     for key in list(env):
         if key in ('RUSTFLAGS','CARGO_ENCODED_RUSTFLAGS','CARGO_BUILD_RUSTFLAGS','RUSTC_BOOTSTRAP') or key.startswith('CARGO_TARGET_') and key.endswith('_RUSTFLAGS'):
             env.pop(key,None)
@@ -206,12 +336,11 @@ def main():
     entries = json.loads(registry)
     if not isinstance(entries, list) or not 0 < len(entries) <= 256 or len({t['name'] for t in entries}) != len(entries):
         raise ValueError('Invalid PdfCraft registry')
-    subprocess.run(['trunk', 'build', '--locked', '--skip-version-check', '--color', 'never', '--cargo-profile', 'dev',
-                    '--dist', str(output), '--public-url', './', str(ROOT/'webos/index.html')], cwd=ROOT/'apps/pdfcraft-web', env=env, check=True)
+    build_browser(output, target, env, tools, args.profile)
     if git(ROOT, 'rev-parse', 'HEAD') != commit or git(ROOT, 'status', '--porcelain'):
         raise RuntimeError('Source changed while building; output is unqualified')
     (output/'mcp-tools.json').write_bytes(registry)
-    receipt = finalize(output, args.fonts, args.translations, args.models, tools)
+    receipt = finalize(output, args.fonts, args.translations, args.models, tools, profile=args.profile)
     print(json.dumps({'component': 'pdfcraft', 'bytes': receipt['totalBytes'], 'files': len(receipt['files'])}))
 
 
