@@ -95,7 +95,10 @@ cargo run --locked --quiet -p pdfcraft-automation --example webos_registry
 
 The browser projection keeps single-document operations and removes desktop-only
 file arguments. A note or highlight needs no attachment file. Text watermarks and
-solid backgrounds need no external image. The browser cannot invoke arbitrary
+solid backgrounds need no external image. Superscript and subscript are text formatting. Signature listing reads existing
+field status. The agent can copy or cut objects between pages of the linked
+PDF. This private clipboard expires on a document change or an intervening edit.
+The browser cannot invoke arbitrary
 control methods, local paths, devices, trust changes or external programs.
 A new single-document tool is included when its schema passes the projection in
 `crates/automation/src/linked.rs`. Check its side effects and add a behavioral

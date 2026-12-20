@@ -63,3 +63,36 @@ fn save_copy_keeps_the_original_path_dirty_state_and_history_and_never_replaces(
     let (info, _) = window.call(&mut session, copy, "doc_info", &json!({"doc":copy.0})).unwrap();
     assert_eq!(info["pages"][0]["rotation"], 90);
 }
+
+#[test]
+fn clipboard_is_private_to_the_current_document_and_expires_on_edit() {
+    let (mut session, id, mut window) = fixture();
+    let add = json!({"doc":id.0, "page":1, "text":"Sample", "at":[50,100]});
+    window.call(&mut session, id, "page_add_text", &add).unwrap();
+    let copy = json!({"doc":id.0, "page":1, "all":true});
+    let paste = json!({"doc":id.0, "page":2});
+    let (result, _) = window.call(&mut session, id, "object_copy", &copy).unwrap();
+    assert_eq!(result["copied"], 1);
+    assert!(WindowTools::default().call(&mut session, id, "object_paste", &paste).is_err());
+    let (result, _) = window.call(&mut session, id, "object_paste", &paste).unwrap();
+    assert_eq!(result["pasted"], 1);
+    window.call(&mut session, id, "edit_undo", &json!({"doc":id.0})).unwrap();
+    assert!(window.call(&mut session, id, "object_paste", &paste).is_err());
+    window.call(&mut session, id, "object_copy", &copy).unwrap();
+    let blank = session.create_blank(400., 500., 2).unwrap();
+    let other = session.open("Other.pdf", None, blank, None).unwrap();
+    assert!(window.call(&mut session, other, "object_paste", &json!({"doc":other.0,"page":2})).is_err());
+    assert!(window.call(&mut session, id, "object_paste", &paste).is_err());
+    assert!(!session.get(other).unwrap().dirty);
+}
+
+#[test]
+fn formatting_and_listing_do_not_enable_scripts_or_signing() {
+    let (mut session, id, mut window) = fixture();
+    let (value, _) = window.call(&mut session, id, "sign_list", &json!({"doc":id.0})).unwrap();
+    assert_eq!(value["signed"], 0);
+    let def = document_tools().iter().find(|t| t.name == "text_script").unwrap();
+    assert_eq!(def.input_schema["properties"]["script"]["enum"], json!(["superscript", "subscript"]));
+    assert!(!document_tools().iter().any(|t| t.name.starts_with("js_") || t.name == "sign_document" || t.name == "sign_trust"));
+    assert!(!session.get(id).unwrap().dirty);
+}

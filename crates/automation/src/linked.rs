@@ -49,12 +49,14 @@ fn available(t: &ToolDef) -> bool {
         return true;
     }
     let Some(keys) = t.input_schema["properties"].as_object() else { return false };
-    if !keys.contains_key("doc") || t.name.starts_with("js_") || t.name.starts_with("ocr_") || t.name.starts_with("sign_") {
+    if !keys.contains_key("doc") || t.name.starts_with("js_") || t.name.starts_with("ocr_") || (t.name.starts_with("sign_") && t.name != "sign_list")
+    {
         return false;
     }
-    if ["other", "out_dir", "out", "password", "script", "folder", "file", "source_doc", "target_doc", "to_doc"]
-        .iter()
-        .any(|key| keys.contains_key(*key))
+    // text_script selects superscript/subscript from a closed enum.
+    // It never executes document code.
+    if (keys.contains_key("script") && t.name != "text_script")
+        || ["other", "out_dir", "out", "password", "folder", "file", "source_doc", "target_doc", "to_doc"].iter().any(|key| keys.contains_key(*key))
         || keys.get("paths").is_some_and(|p| p["type"] != "boolean")
         || keys.get("path").is_some_and(|p| p["type"] == "string")
     {
@@ -82,8 +84,6 @@ fn available(t: &ToolDef) -> bool {
             | "bookmark_copy"
             | "form_set_actions"
             | "form_set_script"
-            | "object_copy"
-            | "object_paste"
     )
 }
 
@@ -125,6 +125,16 @@ fn project(source: &ToolDef) -> Option<ToolDef> {
                 t.description = "Set the background color of selected pages. Omit pages for the whole PDF.";
             }
         }
+        "sign_list" => {
+            t.description =
+                "Read signature fields and the PDF viewer's current validation status for this document. Unknown is not a trusted signature.";
+        }
+        "object_copy" => {
+            t.description = "Copy objects from object_list, or every object on a page with all=true. Use cut=true to remove them too. The agent clipboard is private to this linked PDF and expires on the next intervening edit.";
+        }
+        "object_paste" => {
+            t.description = "Paste objects from object_copy onto a page of this same PDF. Copy again after any intervening edit or document change.";
+        }
         "content_copy" => {
             props.remove("to_doc");
             t.description = "Copy added content within this PDF. Use page and index from content_list and an optional to_page and position at [x,y].";
@@ -165,6 +175,7 @@ pub(crate) fn save_copy(session: &Session, id: DocId, path: &Path) -> Result<Val
 pub struct WindowTools {
     auto: Automation,
     document: Option<DocId>,
+    clipboard_revision: Option<u64>,
 }
 
 pub type WindowOutput = Result<(Value, Option<Vec<u8>>), String>;
@@ -188,8 +199,15 @@ impl WindowTools {
             self.auto = Automation::new();
             self.auto.in_window = true;
             self.document = Some(id);
+            self.clipboard_revision = None;
         }
         let doc = session.get(id).ok_or("No linked PDF.")?;
+        // A copy belongs to this PDF and revision only. In particular an
+        // undo or redaction must not make old content available to paste.
+        if name == "object_copy" || self.clipboard_revision != Some(doc.edit_generation()) {
+            self.auto.objects_clipboard = None;
+            self.clipboard_revision = None;
+        }
         if name == "doc_list" || (name == "doc_inspect" && args.get("doc").is_none()) {
             let summary = if name == "doc_list" { crate::summary(doc) } else { crate::info(doc) };
             return Ok((json!({"documents":[summary]}), None));
@@ -205,6 +223,9 @@ impl WindowTools {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Participant::Agent.run(|| self.auto.call(name, &input))));
         std::mem::swap(&mut self.auto.session, session);
         let blocks = result.map_err(|_| "PDF tool interrupted. Inspect the document before continuing.")?.map_err(|e| e.to_string())?;
+        if matches!(name, "object_copy" | "object_paste") {
+            self.clipboard_revision = session.get(id).map(|doc| doc.edit_generation());
+        }
         let mut text = Vec::new();
         let mut png = None;
         for block in blocks {
