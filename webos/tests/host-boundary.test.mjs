@@ -277,6 +277,35 @@ test('A confirmed turn edits one page under its original file authority and leav
   assert.match(f.note(),/rotated left/i);
 });
 
+test('undo invalidates a rotation confirmation even when focus remains in the editor',async t=>{
+  const f=await pagesFixture(t);
+  await f.tap('Rotate page…');await f.choose('90° right');
+  assert.match(f.note(),/page 2 rotated right/i);
+  await f.view.inspect();
+  assert.match(f.note(),/page 2 rotated right/i, 'a read of the same page keeps its confirmation');
+  await f.view.execute(f.request('edit.undo'),f.authority);
+  assert.deepEqual(f.pdf.angles,[0,0,0]);
+  assert.equal(f.note(),'');
+  assert.match(f.status(),/unsaved/i);
+});
+
+test('navigation and canvas refocus retire the previous page message without an edit',async t=>{
+  const f=await pagesFixture(t,{guest:true});
+  await f.tap('Next page');
+  assert.match(f.note(),/3 of 3/);
+  f.pdf.page=1;
+  await f.view.inspect();
+  assert.equal(f.note(),'');
+  await f.tap('Next page');
+  assert.match(f.note(),/2 of 3/);
+  f.view.focus();
+  assert.equal(f.note(),'');
+  await f.tap('Next page');
+  assert.match(f.note(),/3 of 3/);
+  f.frame.contentWindow.dispatchEvent(new Event('pointerdown'));
+  assert.equal(f.note(),'');
+});
+
 test('A cancelled, busy, or multi-page selection never dispatches a turn',async t=>{
   const f=await pagesFixture(t,{guest:true});
   await f.tap('Rotate page…');await f.tap('Next page');

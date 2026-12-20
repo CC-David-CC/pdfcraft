@@ -73,7 +73,20 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     pages.append(button);
   }
   pages.append(pageNote);
-  frame.addEventListener('focus', () => {pageNote.textContent = '';}, {signal:abort.signal});
+  // The page controls live outside the native canvas. Keep a success message
+  // only while it describes the current document, revision and page.
+  let confirmation;
+  function clearPageNote() {
+    if (confirmation) clearTimeout(confirmation.timer);
+    confirmation = null;
+    if (pageNote.textContent) pageNote.textContent = '';
+  }
+  function confirmPage(page, message) {
+    clearPageNote();
+    confirmation = {document:currentDocument, revision:activeState().revision, page, timer:setTimeout(clearPageNote, 5000)};
+    pageNote.textContent = message;
+  }
+  frame.addEventListener('focus', clearPageNote, {signal:abort.signal});
   const bindingSnapshot = (includePin=true) => {const binding = bindings.get(currentDocument); return Object.freeze({documentId: currentDocument, path: binding?.path ?? null, revision: binding?.sha256 ?? null, ...(includePin ? {acceptedRevision: binding?.acceptedRevision} : {}), loaded});};
   let lastBinding = '';
   function publish(observers,value) {
@@ -110,12 +123,15 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       value.documents.some(d => !decimal(d.id) || !decimal(d.revision) || typeof d.dirty !== 'boolean' || !Number.isSafeInteger(d.pendingSaves) || d.pendingSaves < 0)) throw Error('Invalid native PdfCraft document state.');
     const next = {active:value.active,documents:value.documents.map(d=>({id:d.id,revision:d.revision,dirty:d.dirty,pendingSaves:d.pendingSaves}))};
     const fingerprint = JSON.stringify(next); currentDocument = next.active; nativeState = next;
+    if (confirmation && (confirmation.document !== currentDocument || confirmation.revision !== activeState().revision)) clearPageNote();
     if (fingerprint !== nativeFingerprint) {nativeFingerprint = fingerprint; fileStatus(); changed(); if (loaded && !paused) scheduleCheckpoint();}
   }
   async function refresh() {
     const value = await api().uiInspect(); check();
     if (value.hostDocumentVersion !== 1 || value.hostOwnsDocuments !== true) throw Error('This PdfCraft engine lacks the document-host contract.');
-    applyState(value.hostDocumentState); return value;
+    applyState(value.hostDocumentState);
+    if (confirmation && confirmation.page !== value.active?.page) clearPageNote();
+    return value;
   }
   const target = () => ({instanceId,sessionId,documentId:currentDocument,resourceId:bindings.get(currentDocument)?.path || (currentDocument ? 'draft:'+currentDocument : null)});
   const inspect = () => ({...target(),...bindingSnapshot(false),phase,loadError,requestedPath:loaded?null:resource?.path??null,disposed,dirty:dirty(),pendingSaves:pendingDocuments.size,
@@ -370,7 +386,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     }
     turning = true;
     frame.inert = true;
-    pageNote.textContent = '';
+    clearPageNote();
     changed();
     try {
       const before = await current();
@@ -396,13 +412,13 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
         await run(command,guard);
         const expected = (old + (command === 'page.rotate' ? 90 : 270)) % 360;
         if (await angle() !== expected) throw Error('Could not verify the rotation. Review page ' + page + '.');
-        pageNote.textContent = 'Page ' + page + (command === 'page.rotate' ? ' rotated right.' : ' rotated left.');
+        confirmPage(page, 'Page ' + page + (command === 'page.rotate' ? ' rotated right.' : ' rotated left.'));
       } else {
         const forward = action === 'view.next_page';
         if (forward ? page < count : page > 1) await run(action,guard);
         // Native navigation can turn a whole spread in two-page view.
         const now = await current();
-        pageNote.textContent = 'Page ' + now.page + ' of ' + now.count + '.';
+        confirmPage(now.page, 'Page ' + now.page + ' of ' + now.count + '.');
       }
     } catch (error) {
       if (!disposed) pageNote.textContent = /^page[.]rotate(?:_ccw)? is unavailable$/.test(error.message)
@@ -522,7 +538,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
         const bridge=api();
         turning=true;
         frame.inert=true;
-        pageNote.textContent='';
+        clearPageNote();
         try {
           const result=command ? await bridge.request('engine.execute',{command,params:{},doc:Number(currentDocument)})
             : await bridge.request('ui.set',{key:'page',value:page});
@@ -538,7 +554,16 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   function message(event){
     if(disposed||event.origin!==location.origin||event.source!==frame.contentWindow||!event.data||typeof event.data!=='object')return;
     const value=event.data;
-    if(value.type==='pdfcraft:ready'&&!nativeReady){nativeReady=true;if(chatEnabled)inputEpoch=watchInput(frame,abort.signal,manualInput);clearTimeout(startup);void initialize().catch(notify);}
+    if(value.type==='pdfcraft:ready'&&!nativeReady){
+      nativeReady=true;
+      // Canvas focus and input inside a child window need not refocus its iframe.
+      const interacted = () => { if (confirmation) clearPageNote(); };
+      for (const type of ['focus','pointerdown','keydown','wheel']) {
+        frame.contentWindow.addEventListener(type,interacted,{capture:true,passive:true,signal:abort.signal});
+      }
+      if(chatEnabled)inputEpoch=watchInput(frame,abort.signal,manualInput);
+      clearTimeout(startup);void initialize().catch(notify);
+    }
     if(value.type==='pdfcraft:save')void save(value);
     if(value.type==='pdfcraft:document-state'){try{applyState(value);}catch(error){notify(error);}}
     if(value.type==='pdfcraft:document-request'){
@@ -557,6 +582,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   const visibility=()=>{if(document.hidden)persist();};document.addEventListener('visibilitychange',visibility);window.addEventListener('pagehide',persist);
   function focusEditor(){
     check();if(!loaded||dialogs.active||paused)return false;
+    clearPageNote();
     frame.contentWindow.focus();frame.contentDocument?.querySelector('canvas')?.focus();
     // DOM focus alone does not restore egui's canvas focus after a host dialog.
     // This affects caret focus only; it never closes File or claims a save.
@@ -565,6 +591,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   }
   function dispose(){
     if(disposed)return;disposed=true;phase='disposed';parentSignal?.removeEventListener('abort',dispose);clearTimeout(startup);clearTimeout(timer);abort.abort();recovery?.close();
+    clearPageNote();
     messageTitles.disconnect();document.removeEventListener('visibilitychange',visibility);window.removeEventListener('pagehide',persist);listeners.clear();bindingListeners.clear();
     readyReject(new DOMException('Editor view closed.','AbortError'));for(const done of completions.values())done.reject(new DOMException('Editor view closed; verify any pending save before retrying.','AbortError'));
     frame.src='about:blank';frame.remove();element.remove();bindings.clear();
