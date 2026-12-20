@@ -626,6 +626,8 @@ The Tools panel sits on the left, or on the right with Preferences ▸ Tools pan
 
 ## WebOS desktop compatibility
 
+[Find a phrase and rotate a PDF copy in the browser QCodex 0.179 review](docs/browser-qcodex-179.md)
+
 See [saving PDFs and testing graphics in WebOS](webos/README.md#webos-desktop-checks-on-december-13-2026)
 for Intel UHD 620 and SwiftShader results and the current phone and accessibility limits.
 
