@@ -455,6 +455,96 @@ async function navigationFixture(t) {
   return {...f,signal,issued,dispatched,gate,entered:entered.promise,tap,send};
 }
 
+// ui.state exposes the last reported frame. document.inspect and the linked
+// native dispatch both see the current history epoch, including a mode switch.
+async function changedHistory(t,disturb=()=>{}) {
+  const f=await navigationFixture(t), native=f.endpoint.request.bind(f.endpoint);
+  const cached=await native('ui.state'), attempts=[], checks=[];
+  f.frame.contentWindow.dispatchEvent(new Event('pointerup'));
+  await native('ui.documentHost',{command:'test.edit'});
+  f.endpoint.request=async(method,args)=>{
+    if(method==='ui.state' && !checks.length && !attempts.length)return cached;
+    if(args?.command==='document.inspect'){
+      checks.push(args.doc);
+      const snapshot=await native(method,args);
+      await disturb(f,snapshot);
+      return snapshot;
+    }
+    if(method==='ui.mcp'){
+      attempts.push([args.name,args.revision]);
+      const actual=(await native('ui.state')).hostDocumentState.documents[0];
+      if(actual.revision!==args.revision)throw Error('The linked PDF has changed. Inspect it again.');
+    }
+    return native(method,args);
+  };
+  return {...f,checks,attempts};
+}
+
+test('after local input a linked re-inspection uses the current revision once, before dispatch',async t=>{
+  for(const name of ['doc_inspect','doc_info','doc_list']){
+    const f=await changedHistory(t,(f,snapshot)=>{
+      // A normal frame report is not a competing command.
+      f.emit({type:'pdfcraft:document-state',...snapshot.state});
+      snapshot.pages=null;
+      snapshot.path='PRIVATE';
+    });
+    const grant={};
+    const reply=await f.send(name,grant);
+    assert.equal(reply.isError,false,name);
+    assert.doesNotMatch(JSON.stringify(reply),/PRIVATE/);
+    assert.deepEqual(f.attempts,[[name,'2']]);
+    assert.deepEqual(f.issued,[grant]);
+    await assert.rejects(f.send(name,grant));
+    assert.equal((await f.send('doc_inspect')).isError,false);
+    assert.deepEqual(f.checks,[1]);
+  }
+});
+
+test('a pending history re-inspection cannot follow new input, other work or a different document',async t=>{
+  for(const change of ['session','cancel','input','binding','navigation','id','active','pending','revision']){
+    let cancelled=false;
+    const f=await changedHistory(t,async(f,snapshot)=>{
+      if(change==='session')f.signal.abort();
+      if(change==='cancel')cancelled=true;
+      if(change==='input')f.frame.contentWindow.dispatchEvent(new Event('keydown'));
+      if(change==='binding')await f.view.execute(f.request('file.saveAs',{path:'Documents/Other.pdf'}),f.authority);
+      if(change==='navigation'){
+        f.tap('Next page');
+        await f.entered;
+        f.gate.resolve();
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(f.pdf.page,3);
+      }
+      if(change==='id')snapshot.id=2;
+      if(change==='active')snapshot.state.active='2';
+      if(change==='pending')snapshot.state.documents[0].pendingSaves=1;
+      if(change==='revision')snapshot.state.documents[0].revision='0';
+    });
+    const grant={};
+    await assert.rejects(f.send('doc_inspect',grant,()=>assert.equal(cancelled,false)),change);
+    await assert.rejects(f.send('doc_inspect',grant),change);
+    assert.deepEqual(f.checks,[1],change);
+    assert.deepEqual(f.attempts,[],change);
+    assert.deepEqual(f.issued,[grant],change);
+  }
+});
+
+test('a private revision read cannot refresh a write or retry a refused inspection',async t=>{
+  const f=await changedHistory(t,f=>f.endpoint.request('ui.documentHost',{command:'test.edit'}));
+  await assert.rejects(f.send('doc_info',{denied:true}));
+  assert.deepEqual(f.checks,[]);
+  assert.equal((await f.send('doc_info')).isError,true);
+  assert.equal((await f.send('edit_undo')).status,'document-changed');
+  assert.deepEqual(f.checks,[1]);
+  assert.deepEqual(f.attempts,[['doc_info','2']]);
+  for(const name of ['ui_state','edit_undo','page_rotate']){
+    const other=await changedHistory(t);
+    assert.equal((await other.send(name)).isError,true,name);
+    assert.deepEqual(other.checks,[]);
+    assert.deepEqual(other.attempts,[[name,'1']]);
+  }
+});
+
 test('linked PDF reads wait for the actual Next or Previous turn and dispatch once on the settled page',async t=>{
   for(const [label,name,page] of [['Next page','ui_state',3],['Previous page','doc_inspect',1]]){
     const f=await navigationFixture(t), grant={};

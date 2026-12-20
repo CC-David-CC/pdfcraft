@@ -98,7 +98,11 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     pages.hidden = !loaded;
     pages.setAttribute('aria-disabled',String(paused || pending()));
   }
-  function changed({invalidateClose = true, turn} = {}) {
+  // A fresh native revision can arrive while inspecting a changed history mode.
+  // Host actions (including a page turn that has already finished) still cancel it.
+  let hostEpoch=0;
+  function changed({invalidateClose = true, turn, revisionOnly = false} = {}) {
+    if (!revisionOnly) hostEpoch++;
     // Only this page control's own pending/settled transitions are harmless.
     if (navigation && navigation !== turn) navigation.stale = true;
     if (disposed) return; lifecycleRevision++; if (invalidateClose) closeIntent = null;
@@ -124,9 +128,11 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     if (!value || !decimal(value.active) || !Array.isArray(value.documents) || value.documents.length > 64 || !value.documents.some(d => d.id === value.active) ||
       value.documents.some(d => !decimal(d.id) || !decimal(d.revision) || typeof d.dirty !== 'boolean' || !Number.isSafeInteger(d.pendingSaves) || d.pendingSaves < 0)) throw Error('Invalid native PdfCraft document state.');
     const next = {active:value.active,documents:value.documents.map(d=>({id:d.id,revision:d.revision,dirty:d.dirty,pendingSaves:d.pendingSaves}))};
+    const revisionOnly = next.active===currentDocument && next.documents.length===1 &&
+      activeState()?.pendingSaves===0 && next.documents[0].pendingSaves===0;
     const fingerprint = JSON.stringify(next); currentDocument = next.active; nativeState = next;
     if (confirmation && (confirmation.document !== currentDocument || confirmation.revision !== activeState().revision)) clearPageNote();
-    if (fingerprint !== nativeFingerprint) {nativeFingerprint = fingerprint; fileStatus(); changed(); if (loaded && !paused) scheduleCheckpoint();}
+    if (fingerprint !== nativeFingerprint) {nativeFingerprint = fingerprint; fileStatus(); changed({revisionOnly}); if (loaded && !paused) scheduleCheckpoint();}
   }
   async function refresh() {
     const value = await api().uiInspect(); check();
@@ -514,7 +520,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     if (!loaded || phase!=='ready' || pending() || paused || frame.inert || !inputEpoch || needsCopy) {
       throw Error('PDF unavailable.');
     }
-    return {owner:target(),input:inputEpoch(),lifecycleRevision,binding:JSON.stringify(bindingSnapshot())};
+    return {owner:target(),input:inputEpoch(),lifecycleRevision,hostEpoch,binding:JSON.stringify(bindingSnapshot())};
   }
   async function readWriterState() {
     const before=chatContext();
@@ -522,7 +528,18 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     const state=chatContext(), active=activeState();
     if (before.input!==state.input || before.binding!==state.binding || !active || active.pendingSaves!==0)
       throw Error('Inspect the current PDF again.');
-    return {...state,revision:active.revision};
+    return {...state,hostEpoch:before.hostEpoch,revision:active.revision};
+  }
+  async function readWriterRevision(doc) {
+    // ui.state is the last reported frame. Read the live host revision without
+    // forwarding the private document description or its page geometry.
+    const {id,state}=await api().request('document.inspect',{doc});
+    check();
+    const current=state?.documents?.[0];
+    if (id!==doc || state?.active!==String(doc) || !Array.isArray(state.documents) ||
+        state.documents.length!==1 || current?.id!==state.active || current.pendingSaves!==0 ||
+        !decimal(current.revision)) throw Error('Inspect the current PDF again.');
+    return current.revision;
   }
   async function saveWriterCopy(path,before,signal,guard,snapshot) {
     const destination=pdfDestination(path,bindings.get(currentDocument)?.path);
@@ -547,7 +564,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     return bytes.length;
   }
   if (chatEnabled) registerChatEditor(Object.freeze({
-    openWriter:pdfWriter({read:readWriterState,context:chatContext,authorize,saveCopy:saveWriterCopy,
+    openWriter:pdfWriter({read:readWriterState,readRevision:readWriterRevision,context:chatContext,authorize,saveCopy:saveWriterCopy,
       pageTurn:()=>navigation,
       dispatch:request=>api().request('ui.mcp',request)}),
     ...createChatEditor({

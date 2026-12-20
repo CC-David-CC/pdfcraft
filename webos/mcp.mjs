@@ -107,7 +107,7 @@ const sameTarget=(a,b)=>a.binding===b.binding && ['instanceId','sessionId','docu
 
 /** Only the desktop can issue a one-use write grant. A human may edit while
  * linked. Re-inspection advances the writer after a revision change. */
-export function pdfWriter({read,context,authorize,dispatch,saveCopy,pageTurn}) {
+export function pdfWriter({read,readRevision,context,authorize,dispatch,saveCopy,pageTurn}) {
   const used=new WeakSet();
   return async function openWriter(signal,attached,check) {
     let previous=await read(),busy=false;
@@ -147,10 +147,12 @@ export function pdfWriter({read,context,authorize,dispatch,saveCopy,pageTurn}) {
         if (turn) requireCurrent(before.input===turn.input && before.revision===turn.revision &&
           before.lifecycleRevision===turn.finished);
         requireCurrent(await authorize(candidate,{...before.owner,operation})===true);
+        const recheck=!turn && inspect.has(name) && before.input!==previous.input;
         const guard=()=>{
           active();
           const target=context();
           if (turn) requireCurrent(target.lifecycleRevision===turn.finished);
+          if (recheck) requireCurrent(target.hostEpoch===before.hostEpoch);
           requireCurrent(sameTarget(before,target) && before.input===target.input);
         };
         guard();
@@ -158,12 +160,17 @@ export function pdfWriter({read,context,authorize,dispatch,saveCopy,pageTurn}) {
           return {applied:false,status:'document-changed'};
         const doc=Number(before.owner.documentId);
         requireCurrent(Number.isSafeInteger(doc) && doc>0);
+        const revision=recheck ? await readRevision(doc) : before.revision;
+        if (recheck) {
+          guard();
+          requireCurrent(BigInt(revision)>=BigInt(before.revision) && BigInt(revision)>=BigInt(previous.revision));
+        }
         // doc_open has already opened and linked this exact Files resource.
         // Resolve its summary using the same grant and operation identity.
         if (name==='doc_open')
           requireCurrent(Object.keys(args).length===1 && workspacePdf(args.path)===before.owner.resourceId);
         const invoke=arguments_=>dispatch({name:name==='doc_open'?'doc_list':name,arguments:arguments_,
-          documentId:before.owner.documentId,revision:before.revision});
+          documentId:before.owner.documentId,revision});
         if (name==='doc_save_copy') {
           requireCurrent(Object.keys(args).length===1);
           const path=workspacePdf(args.path);
@@ -188,7 +195,7 @@ export function pdfWriter({read,context,authorize,dispatch,saveCopy,pageTurn}) {
         guard();
         const after=await read();
         guard();
-        if (inspect.has(name) || windowReads.has(name)) requireCurrent(before.revision===after.revision);
+        if (inspect.has(name) || windowReads.has(name)) requireCurrent(revision===after.revision);
         if (name==='ui_state') value=windowState(value,doc);
         previous=after;
         return content(value);
