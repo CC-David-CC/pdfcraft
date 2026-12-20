@@ -1,10 +1,10 @@
 #[cfg(test)]
 use super::check_refresh_panic;
 use super::{
-    Arc, DocId, Document, Edit, EditCtx, EditError, Label, MAX_UNDO, ObjectKind, OnceLock, RenderPool, SaveOptions, Scope, Session,
-    XFA_REMOVED_PREFIX, XFA_SCRIPTS_OFF, carry_verdict_marks, check_permission, comment_list, display_bytes, display_config, editor_signatures,
-    guard, info_fields, inspect, js, keys_after, note_warnings, render_threads, run_edit, scan_colours, scope_of, shown_under_redactions,
-    sync_xfa_state, undrawn_notices, uses_scripts, write_incremental, xfa, xfa_sync_datasets,
+    Arc, DocId, Document, Edit, EditCtx, EditError, Label, ObjectKind, OnceLock, RenderPool, SaveOptions, Scope, Session, XFA_REMOVED_PREFIX,
+    XFA_SCRIPTS_OFF, carry_verdict_marks, check_permission, comment_list, display_bytes, display_config, editor_signatures, guard, info_fields,
+    inspect, js, keys_after, note_warnings, render_threads, run_edit, scan_colours, scope_of, shown_under_redactions, sync_xfa_state,
+    undrawn_notices, uses_scripts, write_incremental, xfa, xfa_sync_datasets,
 };
 use crate::{EditNotice, MarkKind, print_preview_layers};
 
@@ -126,6 +126,7 @@ fn sync_script_history(doc: &Document, previous: &pdfcraft_cos::Document, restor
 /// document it runs on (`next`) and its context. Send, so an XFA button click can run on a
 /// worker while the app goes on drawing and asks the click's questions.
 pub(crate) struct BegunEdit {
+    author: crate::Participant,
     pub(crate) edit: Edit,
     pub(crate) next: pdfcraft_cos::Document,
     pub(crate) cx: EditCtx,
@@ -217,7 +218,7 @@ impl Session {
         cx.renamed_fields.clear();
         cx.redaction_overlays.clear();
         cx.redaction_marks.clear();
-        Ok(Some(BegunEdit { edit, next, cx, scope, is_xfa, signed, generation: doc.generation }))
+        Ok(Some(BegunEdit { author: crate::Participant::current(), edit, next, cx, scope, is_xfa, signed, generation: doc.generation }))
     }
 
     /// The last part of [`Session::apply`]: keep the edit [`Session::begin_edit`] prepared once
@@ -229,7 +230,7 @@ impl Session {
         begun: BegunEdit,
         checked: Result<(), EditError>,
     ) -> Result<Option<pdfcraft_edit::text::forms::Preparation>, EditError> {
-        let BegunEdit { edit, mut next, mut cx, mut scope, is_xfa, signed, generation } = begun;
+        let BegunEdit { author, edit, mut next, mut cx, mut scope, is_xfa, signed, generation } = begun;
         let doc = self.doc_mut(id)?;
         if doc.generation != generation {
             discard_edit_callbacks(&cx);
@@ -402,28 +403,24 @@ impl Session {
         let previous = std::mem::replace(&mut editor.cos, next);
         let keys = keys_after(&edit).unwrap_or_else(|| editor.keys.clone());
         let previous_keys = std::mem::replace(&mut editor.keys, keys);
-        editor.undo.push((label, previous, previous_keys, scope));
-        if editor.undo.len() > MAX_UNDO {
-            editor.undo.remove(0);
-        }
-        editor.redo.clear();
         Self::adopt_keys(doc);
         let refreshed = guard(|| if scope == Scope::Content { Self::refresh_content(doc, Some(&edit)) } else { Self::refresh_scoped(doc, scope) })
             .unwrap_or_else(|m| Err(EditError::Reopen(m)));
         if let Err(e) = refreshed {
             discard_edit_callbacks(&cx);
             // Roll back: the edit produced something we cannot display.
-            if let Some(ed) = doc.editor.as_mut()
-                && let Some((_, prev, keys, _)) = ed.undo.pop()
-            {
-                ed.cos = prev;
-                ed.keys = keys;
+            if let Some(ed) = doc.editor.as_mut() {
+                ed.cos = previous;
+                ed.keys = previous_keys;
             }
             Self::adopt_keys(doc);
             if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
                 Self::show_released(doc);
             }
             return Err(e);
+        }
+        if let Some(editor) = doc.editor.as_mut() {
+            editor.record(label, previous, previous_keys, scope, author);
         }
         doc.dirty = true;
         if let Ok(mut runtime) = doc.js_runtime.lock() {
@@ -451,61 +448,26 @@ impl Session {
         Ok(cx.prepared)
     }
 
-    /// Undo the last edit of document `id`, keeping it for [`Session::redo`]. Returns its label.
+    /// Undo the next edit in this participant's history.
     pub fn undo(&mut self, id: DocId) -> Result<Label, EditError> {
-        let doc = self.doc_mut(id)?;
-        let editor = doc.editor.as_mut().ok_or(EditError::NothingToUndo)?;
-        let (label, prev, keys, scope) = editor.undo.pop().ok_or(EditError::NothingToUndo)?;
-        let current = std::mem::replace(&mut editor.cos, prev);
-        let current_keys = std::mem::replace(&mut editor.keys, keys);
-        editor.redo.push((label.clone(), current, current_keys, scope));
-        Self::adopt_keys(doc);
-        let refreshed = guard(|| Self::refresh_restored(doc, scope)).unwrap_or_else(|m| Err(EditError::Reopen(m)));
-        if let Err(e) = refreshed {
-            if let Some(ed) = doc.editor.as_mut()
-                && let Some((label, current, current_keys, scope)) = ed.redo.pop()
-            {
-                let prev = std::mem::replace(&mut ed.cos, current);
-                let keys = std::mem::replace(&mut ed.keys, current_keys);
-                ed.undo.push((label, prev, keys, scope));
-            }
-            Self::adopt_keys(doc);
-            if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
-                Self::show_released(doc);
-            }
-            return Err(e);
-        }
-        doc.edit_notices.clear();
-        Self::sync_dirty(doc);
-        if let Some(editor) = doc.editor.as_ref()
-            && let Some((_, previous, _, _)) = editor.redo.last()
-        {
-            sync_script_history(doc, previous, &editor.cos);
-        }
-        // The change whose exit ran is undone (or redone without its scripts): skip no exit.
-        doc.xfa_exited.clear();
-        doc.generation += 1;
-        Ok(label)
+        self.history_step(id, false, false)
     }
 
-    /// Redo the last edit of document `id` that [`Session::undo`] took back. Returns its label.
+    /// Redo the next edit in this participant's history.
     pub fn redo(&mut self, id: DocId) -> Result<Label, EditError> {
+        self.history_step(id, true, false)
+    }
+
+    pub(crate) fn history_step(&mut self, id: DocId, redo: bool, targeted: bool) -> Result<Label, EditError> {
         let doc = self.doc_mut(id)?;
-        let editor = doc.editor.as_mut().ok_or(EditError::NothingToRedo)?;
-        let (label, next, keys, scope) = editor.redo.pop().ok_or(EditError::NothingToRedo)?;
-        let current = std::mem::replace(&mut editor.cos, next);
-        let current_keys = std::mem::replace(&mut editor.keys, keys);
-        editor.undo.push((label.clone(), current, current_keys, scope));
+        let editor = doc.editor.as_mut().ok_or(if redo { EditError::NothingToRedo } else { EditError::NothingToUndo })?;
+        let mut candidate = editor.clone();
+        let (label, scope) = guard(|| candidate.step(redo, targeted)).map_err(EditError::Invalid)??;
+        let previous = std::mem::replace(editor, candidate);
         Self::adopt_keys(doc);
         let refreshed = guard(|| Self::refresh_restored(doc, scope)).unwrap_or_else(|m| Err(EditError::Reopen(m)));
         if let Err(e) = refreshed {
-            if let Some(ed) = doc.editor.as_mut()
-                && let Some((label, current, current_keys, scope)) = ed.undo.pop()
-            {
-                let next = std::mem::replace(&mut ed.cos, current);
-                let keys = std::mem::replace(&mut ed.keys, current_keys);
-                ed.redo.push((label, next, keys, scope));
-            }
+            doc.editor = Some(previous);
             Self::adopt_keys(doc);
             if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
                 Self::show_released(doc);
@@ -514,12 +476,9 @@ impl Session {
         }
         doc.edit_notices.clear();
         Self::sync_dirty(doc);
-        if let Some(editor) = doc.editor.as_ref()
-            && let Some((_, previous, _, _)) = editor.undo.last()
-        {
-            sync_script_history(doc, previous, &editor.cos);
+        if let Some(editor) = doc.editor.as_ref() {
+            sync_script_history(doc, &previous.cos, &editor.cos);
         }
-        // The change whose exit ran is undone (or redone without its scripts): skip no exit.
         doc.xfa_exited.clear();
         doc.generation += 1;
         Ok(label)

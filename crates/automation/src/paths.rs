@@ -20,6 +20,9 @@ impl Automation {
     /// is only read may still be missing (a path checked up front, whose absence is reported per
     /// file later). The automation roots, if any, get the last word.
     pub(crate) fn resolve_for(&self, path: &str, access: file_access::Access, may_be_missing: bool) -> Result<PathBuf> {
+        if self.in_window {
+            return Err(failed("Window document tools cannot access filesystem paths directly."));
+        }
         let target = self.resolve_in_root(path, may_be_missing)?;
         self.check_roots(path, &target, access)?;
         Ok(target)

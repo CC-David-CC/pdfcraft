@@ -152,10 +152,10 @@ config works across the suite) keep the agent to the folders you give it:
 - `--root DIR` still works and can be combined with these flags. Both then apply: a path must be
   inside `--root` and inside the matching automation root.
 
-The document tools always run in `pdfcraft-cli mcp`'s own session, so the roots cover every
-document an agent opens with them. In the open window an agent's requests are held to the agent
-folders instead ([Agents in the open window](#agents-in-the-open-window)); the person's own work
-in the window is not confined.
+A PDF opened with `doc_open` in the native CLI belongs to that CLI session. With a
+connected window, `doc_list` and `doc_inspect` can also identify the active PDF.
+The window checks the agent's folders on each linked request. See
+[Agents in the open window](#agents-in-the-open-window).
 
 What the roots do not cover: tools that take no path still read and change the open documents, and
 `text_extract` and the other inspection tools return their content. Keychain and Windows
@@ -204,13 +204,12 @@ no client configuration of its own; you register plain `pdfcraft-cli mcp`
   handshake); a file a crashed run left is ignored and removed on the next start.
   - `ui_state`, `ui_inspect`, `ui_screenshot`, `ui_open`, `ui_command` and `control_call` (any
     `ui.*` method, such as `ui.click`, `ui.key`, `ui.pick` or `ui.quit`) drive the open window.
-  - The document tools don't reach the window's tabs yet: while the window is open they run in the
-    command's own session, held to the agent folders, and `ui_open` shows a saved result in the
-    window.
-  - That session lasts as long as the command, as it always did: its open documents, unsaved
-    edits and undo history stay when the app opens or quits and when the person changes the agent
-    folders. Only the folders it may open from and save to follow: every later open or save is
-    checked against the folders in force then.
+  - `doc_list` and `doc_inspect` without arguments identify the active PDF when the
+    window is linked. Pass that exact `doc` for a live document tool. A tab change, a
+    pending edit or a mismatched document can cause the tool to refuse. Inspect again.
+  - `ui_open` opens a file in the visible editor. `doc_open` still creates a separate CLI
+    document with its own ID and history. Keep that ID for subsequent headless calls.
+    The headless session lasts until the command exits.
   - `agent_folders` tells the agent which folders it may use (`read_folder`, `write_folder`, and
     `confined`).
   - With the app closed, the closed-app choice decides (`--when-closed` overrides it; the default
@@ -225,6 +224,44 @@ no client configuration of its own; you register plain `pdfcraft-cli mcp`
     they are still its agent folders when it gets there.
   - While agents may not use PdfCraft, `mcp` works as before: no window, and only the folders the
     command was given. `--headless` always works that way.
+
+## Working together on one PDF
+
+QCodex groups these tools under `mcp__pdfcraft`. A flattened name such as
+`mcp__pdfcraft__page_show` refers to the `page_show` tool on the `pdfcraft` MCP server.
+Use the document number returned by the current session. Page numbers start at one.
+
+| Task | Tool and arguments |
+| --- | --- |
+| Inspect the active document and history | `doc_inspect` with the current `doc` |
+| Find a phrase | `text_find` with `doc` and `query` |
+| Show a page in the shared window | `page_show` with `doc` and `page` |
+| Rotate a page | `page_rotate` with `doc`, `pages` and `degrees` |
+| Review the result | `render_preview` with `doc` and `page`, or `ui_screenshot` for the window |
+| Save a distinct file | `doc_save_copy` with `doc` and a new `.pdf` path |
+
+Use **Undo** in the toolbar to choose **Separate** or **Shared** history for this PDF.
+**Separate** is the default. The person's Undo and Redo operate on their own edits.
+The agent's `edit_undo` and `edit_redo` operate on its edits. **Shared** uses the order
+of edits across both participants. Switching modes keeps the queues. After a shared
+undo, the participant who undid the edit can redo it in Separate mode.
+
+When the person specifically asks to undo their own edit, the agent can read
+`document.latestHumanEdit.editId` from `doc_inspect` and pass that ID and `doc` to
+`undo_human_edit`. The person retains the redo. A changed document, a mode switch
+or a repeated ID requires another inspection. Only the person can switch modes.
+
+A selective undo checks the PDF objects touched by later edits. If the changes
+overlap, depend on each other, or require an unsafe change of page tree, file
+identity or protection, the operation refuses without consuming either queue.
+Review the edits together or switch to Shared to undo in reverse order.
+The histories are in memory. A reopened PDF starts with a fresh history.
+
+The active PDF remains bound to its original path after `doc_save_copy`. A copy
+must use a new path in the permitted write folder. Copying preserves unsaved edits
+and both histories. A normal Save through PdfCraft still follows the existing save
+and confirmation workflow. For [WebOS](../webos/README.md#qcodex-and-the-linked-pdf)
+the desktop supplies the window and the Files account.
 
 ## Tools
 

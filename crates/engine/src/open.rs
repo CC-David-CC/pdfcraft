@@ -322,6 +322,8 @@ impl Session {
                         saved,
                         saved_keys: keys.clone(),
                         unsaved_file: false,
+                        mode: crate::HistoryMode::Separate,
+                        mode_epoch: 0,
                         undo: Vec::new(),
                         redo: Vec::new(),
                         keys,

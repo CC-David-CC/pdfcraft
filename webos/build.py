@@ -201,10 +201,16 @@ def main():
     env['CARGO_NET_GIT_FETCH_WITH_CLI'] = 'true'
     commit = git(ROOT, 'rev-parse', 'HEAD')
     os.umask(0o077)
+    registry = subprocess.check_output(['cargo', 'run', '--locked', '--offline', '--quiet',
+        '-p', 'pdfcraft-automation', '--example', 'webos_registry'], cwd=ROOT, env=env)
+    entries = json.loads(registry)
+    if not isinstance(entries, list) or not 0 < len(entries) <= 256 or len({t['name'] for t in entries}) != len(entries):
+        raise ValueError('Invalid PdfCraft registry')
     subprocess.run(['trunk', 'build', '--locked', '--skip-version-check', '--color', 'never', '--cargo-profile', 'dev',
                     '--dist', str(output), '--public-url', './', str(ROOT/'webos/index.html')], cwd=ROOT/'apps/pdfcraft-web', env=env, check=True)
     if git(ROOT, 'rev-parse', 'HEAD') != commit or git(ROOT, 'status', '--porcelain'):
         raise RuntimeError('Source changed while building; output is unqualified')
+    (output/'mcp-tools.json').write_bytes(registry)
     receipt = finalize(output, args.fonts, args.translations, args.models, tools)
     print(json.dumps({'component': 'pdfcraft', 'bytes': receipt['totalBytes'], 'files': len(receipt['files'])}))
 

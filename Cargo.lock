@@ -6800,6 +6800,7 @@ dependencies = [
  "eframe",
  "egui",
  "js-sys",
+ "pdfcraft-automation",
  "pdfcraft-fonts",
  "pdfcraft-ui-egui",
  "serde_json",

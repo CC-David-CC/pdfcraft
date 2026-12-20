@@ -1,6 +1,7 @@
 /** Same-origin view of the real PdfCraft engine and shared account storage. */
 import './style.css';
 import {createChatEditor,watchInput} from './chat-editor.mjs';
+import {pdfWriter} from './mcp.mjs';
 import {canonicalPath, createDialogs, pdfDestination} from './dialogs.mjs';
 const MAX_FILE = 128 * 1024 * 1024;
 const decimal = value => typeof value === 'string' && /^[0-9]+$/.test(value);
@@ -475,30 +476,64 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   });
   const chatEnabled = !temporary && typeof registerChatEditor==='function';
   let inputEpoch;
-  if (chatEnabled) registerChatEditor(createChatEditor({
-    api, authorize,
-    context(){
-      check();
-      if(!loaded || phase!=='ready' || pending() || paused || frame.inert || !inputEpoch || needsCopy) {
-        throw Error('PDF unavailable.');
-      }
-      return {owner:target(),input:inputEpoch(),lifecycleRevision,binding:JSON.stringify(bindingSnapshot())};
-    },
-    async dispatch(command,page){
-      const bridge=api();
-      turning=true;
-      frame.inert=true;
-      pageNote.textContent='';
-      try {
-        const result=command ? await bridge.request('engine.execute',{command,params:{},doc:Number(currentDocument)})
-          : await bridge.request('ui.set',{key:'page',value:page});
-        await refresh();
-        return result;
-      } finally {
-        turning=false;
-        if (!disposed) {frame.inert=paused || !loaded;changed();}
-      }
+  function chatContext() {
+    check();
+    if (!loaded || phase!=='ready' || pending() || paused || frame.inert || !inputEpoch || needsCopy) {
+      throw Error('PDF unavailable.');
     }
+    return {owner:target(),input:inputEpoch(),lifecycleRevision,binding:JSON.stringify(bindingSnapshot())};
+  }
+  async function readWriterState() {
+    const before=chatContext();
+    await refresh();
+    const state=chatContext(), active=activeState();
+    if (before.input!==state.input || before.binding!==state.binding || !active || active.pendingSaves!==0)
+      throw Error('Inspect the current PDF again.');
+    return {...state,revision:active.revision};
+  }
+  async function saveWriterCopy(path,before,signal,guard,snapshot) {
+    const destination=pdfDestination(path,bindings.get(currentDocument)?.path);
+    if (await authorize(authority,{...before.owner,operation:'file.saveAs'})!==true) throw Error('Copy unavailable.');
+    guard();
+    const copy=await snapshot();
+    guard();
+    if (copy?.revision!==before.revision || typeof copy.copy!=='string' || copy.copy.length>4*Math.ceil(MAX_FILE/3))
+      throw Error('PDF copy unavailable.');
+    const bytes=Uint8Array.from(atob(copy.copy),c=>c.charCodeAt(0));
+    if (!bytes.length || bytes.length>MAX_FILE) throw Error('Invalid PDF copy size.');
+    const sha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
+    const state=await readWriterState();
+    guard();
+    if (state.revision!==before.revision) throw Error('PDF changed while preparing the copy.');
+    // Create only. Keep the original binding, dirty state and undo queues.
+    const receipt=await files.write(destination,new Blob([bytes],{type:'application/pdf'}),null,
+      {signal:AbortSignal.any([signal,abort.signal])});
+    guard();
+    const saved=identity(destination,receipt);
+    if (saved.sha256!==sha256 || !saved.acceptedRevision) throw Error('Check Files before trying another copy.');
+    return bytes.length;
+  }
+  if (chatEnabled) registerChatEditor(Object.freeze({
+    openWriter:pdfWriter({read:readWriterState,context:chatContext,authorize,saveCopy:saveWriterCopy,
+      dispatch:request=>api().request('ui.mcp',request)}),
+    ...createChatEditor({
+      api,authorize,context:chatContext,
+      async dispatch(command,page){
+        const bridge=api();
+        turning=true;
+        frame.inert=true;
+        pageNote.textContent='';
+        try {
+          const result=command ? await bridge.request('engine.execute',{command,params:{},doc:Number(currentDocument)})
+            : await bridge.request('ui.set',{key:'page',value:page});
+          await refresh();
+          return result;
+        } finally {
+          turning=false;
+          if (!disposed) {frame.inert=paused || !loaded;changed();}
+        }
+      }
+    })
   }));
   function message(event){
     if(disposed||event.origin!==location.origin||event.source!==frame.contentWindow||!event.data||typeof event.data!=='object')return;

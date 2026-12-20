@@ -552,12 +552,12 @@ impl Document {
 
     /// What Undo would undo, in parts, for an interface that says it in another language.
     pub fn undo_label(&self) -> Option<&Label> {
-        self.editor.as_ref().and_then(|e| e.undo.last()).map(|(l, ..)| l)
+        self.next_history_edit(false, crate::Participant::current()).map(|(_, label)| label)
     }
 
     /// What Redo would redo, in parts.
     pub fn redo_label(&self) -> Option<&Label> {
-        self.editor.as_ref().and_then(|e| e.redo.last()).map(|(l, ..)| l)
+        self.next_history_edit(true, crate::Participant::current()).map(|(_, label)| label)
     }
 
     pub fn editable(&self) -> bool {

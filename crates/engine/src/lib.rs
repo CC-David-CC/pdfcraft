@@ -36,6 +36,8 @@ pub mod field_table;
 mod fill_sign;
 pub mod find_replace;
 mod history;
+mod participant;
+pub use participant::{HistoryMode, Participant};
 mod image_alpha;
 pub mod js;
 mod layers;

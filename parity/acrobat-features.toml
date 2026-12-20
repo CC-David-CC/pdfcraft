@@ -493,6 +493,18 @@ evidence = ["crates/engine/src/tests.rs::undo_and_redo_restore_exact_states", "c
 notes = ""
 
 [[feature]]
+id = "core.participant-history"
+title = "Separate or shared history in the linked PDF"
+area = "A"
+tier = "P1"
+milestone = "M4"
+status = "shipped"
+commands = ["edit.undo", "edit.redo"]
+tools = ["edit_undo", "edit_redo", "undo_human_edit", "doc_save_copy"]
+evidence = ["crates/engine/src/participant.rs::separate_history_rebases_intermediate_snapshots_and_redo", "crates/engine/src/participant.rs::targeted_undo_requires_a_fresh_inspection_and_keeps_human_redo", "crates/automation/tests/it/linked.rs::save_copy_keeps_the_original_path_dirty_state_and_history_and_never_replaces"]
+notes = "The active PDF keeps a history for the person and the agent. Overlapping or dependent edits can require chronological undo."
+
+[[feature]]
 id = "core.undo-labels"
 title = "Edit menu names the step to undo or redo"
 area = "A"

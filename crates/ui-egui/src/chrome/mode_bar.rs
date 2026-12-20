@@ -52,18 +52,29 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             Row::new().pad(Pad::Control).show(ui, |ui, _| app.menu_bar_ui(ui));
         }
         // Production replaces the search field with its icon when the field cannot keep its minimum width.
-        let compact_search = ui.available_width() < 140.0 + 116.0;
+        let history = app.active_ids().is_some();
+        let compact_history = ui.available_width() < 520.0;
+        let occupied = if !history {
+            0.0
+        } else if compact_history {
+            76.0
+        } else {
+            165.0
+        };
+        let compact_search = ui.available_width() < 140.0 + 116.0 + occupied;
         // Below room for the current mode, the search icon and the three document buttons, the buttons give way
         // (their commands stay in the menus and on their shortcuts) so the search never lands on the strip.
-        let document_buttons = ui.available_width() >= 200.0;
+        let document_buttons = ui.available_width() >= 200.0 + occupied;
         // A tab shows its tools panel. With the panel closed, no tab is selected, so the
         // framework can select the same workspace again by pointer, keyboard, or accessibility.
         let shown = MODES.iter().position(|(mode, _)| app.left_open() && *mode == app.mode);
+        let mut selected = None;
         Bar::new(tl!("Modes"), BarKind::Tool)
             .trailing(|ui, _| {
                 if hidden.toolbar {
                     return;
                 }
+                app.history_menu(ui, compact_history);
                 if compact_search {
                     IconButton::command(IconId::new("search"), "view.palette").label(tl!("Find tools and commands")).show(ui);
                 } else {
@@ -92,10 +103,13 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     if let CollectionEvent::Selection(SelectionChange::Set(keys)) = event
                         && let Some((mode, _)) = keys.last().and_then(|at| MODES.get(*at))
                     {
-                        app.switch_mode(ui.ctx(), *mode, true);
+                        selected = Some(*mode);
                     }
                 }
             });
+        if let Some(mode) = selected {
+            app.switch_mode(ui.ctx(), mode, true);
+        }
     });
     if app.palette_open {
         let ctx = ui.ctx().clone();

@@ -1870,7 +1870,11 @@ pub fn tools() -> Vec<ToolDef> {
         )
         .destructive()
         .with(schema(json!({ "doc": doc() }), &["doc"])),
-        t("edit_undo", "Undo", "Undo the last edit of a document.").cmd("edit.undo").with(schema(json!({ "doc": doc() }), &["doc"])),
+        t("doc_save_copy", "Save a PDF copy", "Save the current PDF to a new .pdf path. Never replaces a file or switches the current document.")
+            .with(schema(json!({"doc":doc(),"path":{"type":"string","minLength":1,"maxLength":2048}}), &["doc","path"])),
+        t("undo_human_edit", "Undo a human edit", "Only when explicitly asked to undo the human edit. Read document.latestHumanEdit from doc_inspect. Pass its exact current editId. The person can redo the edit.")
+            .destructive().with(schema(json!({"doc":doc(),"editId":{"type":"string","minLength":1,"maxLength":128}}), &["doc","editId"])),
+        t("edit_undo", "Undo", "Undo one agent edit in Separate history, or the latest edit in Shared history.").cmd("edit.undo").with(schema(json!({ "doc": doc() }), &["doc"])),
         t("edit_redo", "Redo", "Redo the last undone edit of a document.").cmd("edit.redo").with(schema(json!({ "doc": doc() }), &["doc"])),
         t("command_list", "List commands", "Every registered PdfCraft command with its menu, shortcut, whether it is enabled now, and the tool that automates it.")
             .ro()

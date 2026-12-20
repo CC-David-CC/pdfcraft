@@ -293,6 +293,7 @@ impl PdfCraftApp {
             rail_side: craft::behavior::DockSide::End,
             rail_controls_top: false,
             session: Session::new(),
+            window_tools: None,
             status_captions_lang: None,
             views: Vec::new(),
             closed_tabs: Vec::new(),

@@ -97,6 +97,11 @@ impl PdfCraftApp {
             let settle = settle_ms(ctx.global_style().animation_time);
             channel.settle(req, reply, document, settle);
         }
+        // Capture readiness includes a settle delay and a second UI pass.
+        // An idle editor otherwise never reaches the issue or readback pass.
+        if channel.captures.any_pending() || channel.waiting() > 0 {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
         self.control = Some(channel);
     }
 
@@ -161,13 +166,31 @@ impl PdfCraftApp {
             return Reply::from_result(result);
         }
         match method {
+            "ui.mcp" => {
+                // Only window reads may cross from the linked document protocol
+                // to UI control. Validate the exact PDF and revision first.
+                let read = match params["name"].as_str() {
+                    Some("ui_state") => "ui.state",
+                    Some("ui_inspect") => "ui.inspect",
+                    Some("ui_screenshot") => "ui.screenshot",
+                    _ => return Reply::from_result(self.linked_tool(ctx, params)),
+                };
+                if let Err(e) = self.linked_target(params) {
+                    return Reply::from_result(Err(e));
+                }
+                let mut args = params["arguments"].clone();
+                if let Some(fields) = args.as_object_mut() {
+                    fields.remove("doc");
+                }
+                self.answer(ctx, &ControlRequest::new(read, args).0)
+            }
             "ui.inspect" => Reply::from_result(access::inspect(&host, ViewportId::ROOT, params).map(|mut found| {
                 if let Value::Object(fields) = &mut found {
                     fields.insert("dock".into(), crate::side_panels::dock_inspect(self));
                 }
                 found
             })),
-            "ui.screenshot" => match ScreenshotParams::from_params(params) {
+            "ui.screenshot" => match screenshot_params(params) {
                 Ok(shot) => {
                     ctx.request_repaint();
                     Reply::screenshot(NEXT_CAPTURE.fetch_add(1, Ordering::Relaxed), shot, ViewportId::ROOT)
@@ -175,6 +198,43 @@ impl PdfCraftApp {
                 Err(e) => Reply::from_result(Err(e)),
             },
             _ => requests::handle(self, ctx, method, params),
+        }
+    }
+}
+
+/// The public MCP region uses an origin and dimensions. The lower-level
+/// capture protocol also accepts the original corner coordinates directly.
+fn screenshot_params(params: &Value) -> Result<ScreenshotParams, String> {
+    let Some(region) = params["region"].as_object() else {
+        return ScreenshotParams::from_params(params);
+    };
+    if region.len() != 4 {
+        return Err("Give x, y, width and height in points.".into());
+    }
+    let value = |key: &str| region.get(key).and_then(Value::as_f64).ok_or("A screenshot region needs four finite coordinates.");
+    let (x, y, w, h) = (value("x")?, value("y")?, value("width")?, value("height")?);
+    if w <= 0.0 || h <= 0.0 || !(x + w).is_finite() || !(y + h).is_finite() {
+        return Err("A screenshot needs positive dimensions.".into());
+    }
+    let mut normalized = params.clone();
+    normalized["region"] = serde_json::json!([x, y, x + w, y + h]);
+    ScreenshotParams::from_params(&normalized)
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn screenshot_origin_and_size_match_the_low_level_region() {
+        let from_mcp = screenshot_params(&json!({"region":{"x":11,"y":23,"width":320,"height":192}})).unwrap();
+        let direct = screenshot_params(&json!({"region":[11,23,331,215]})).unwrap();
+        assert_eq!(from_mcp.region, direct.region);
+        assert!(from_mcp.region.is_some());
+        for region in [json!({"x":0,"y":1,"width":0,"height":10}), json!({"x":0,"width":10,"height":10}), json!({"x":0,"y":1,"width":10,"height":-1})]
+        {
+            assert!(screenshot_params(&json!({"region":region})).is_err());
         }
     }
 }

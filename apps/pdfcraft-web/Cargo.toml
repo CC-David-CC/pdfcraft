@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 pdfcraft-ui-egui = { workspace = true }
+pdfcraft-automation = { workspace = true }
 # The framework, through its facade (contract head), with the UI runtime the canvas is installed with.
 craft = { workspace = true, features = ["automation", "platform-browser", "ui", "window"] }
 # The host messages (storytold/craft-libs): one contract and one bridge for the web builds.

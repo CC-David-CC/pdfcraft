@@ -24,6 +24,7 @@ pub mod file_access;
 mod forms;
 mod hairlines;
 mod layers;
+pub mod linked;
 mod links;
 #[cfg(feature = "mcp")]
 pub mod mcp;
@@ -85,6 +86,7 @@ struct OcrReview {
 /// A headless PdfCraft session driven by tool calls.
 pub struct Automation {
     session: Session,
+    in_window: bool,
     root: Option<PathBuf>,
     /// The read and write folders of `--automation-read-root` / `--automation-write-root`.
     roots: Option<Arc<file_access::AutomationRoots>>,
@@ -119,6 +121,7 @@ impl Automation {
     pub fn new() -> Self {
         Self {
             session: Session::new(),
+            in_window: false,
             root: None,
             roots: None,
             renderers: HashMap::new(),

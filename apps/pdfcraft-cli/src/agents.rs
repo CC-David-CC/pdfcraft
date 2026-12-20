@@ -10,11 +10,9 @@
 //! no client configuration.
 //!
 //! The window answers its `ui.*` control methods, which the `ui_*` tools and `control_call`
-//! reach. PdfCraft's document tools don't run in the window yet: while the window is the route
-//! they run in a session of this command's own, held to the agent folders, and `ui_open` shows a
-//! saved result in the window. Without the window (the person doesn't let agents in, or the app
-//! is closed and the closed-app choice says so) every call runs in a session without a window, as
-//! `mcp` always worked.
+//! reach. The live window reserves its own document IDs. A tool with a window ID
+//! runs against that exact, active document or fails. IDs from doc_open stay
+//! in the independent headless session even while the window is connected.
 //!
 //! What is PdfCraft's here: its launcher id, its window client ([`Window`], which makes the app
 //! prove it holds the token before the client proves it holds it too), its tools for the window
@@ -196,20 +194,9 @@ fn tool_entries() -> Vec<Value> {
     let acting =
         |title: &str| json!({"title": title, "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false});
     let object = |properties: Value, required: Vec<&str>| json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false});
-    vec![
+    let mut entries = vec![
         json!({"name": FOLDERS_TOOL, "title": "Agent folders", "description": FOLDERS_TOOL_DESCRIPTION,
             "inputSchema": object(json!({}), vec![]), "annotations": read_only("Agent folders")}),
-        json!({"name": "ui_state", "title": "Window state",
-            "description": "The open PdfCraft window: its documents (name, path, page count, dirty), the active document, page and zoom, mode, panels, open dialog and notices. Needs the open window, with AI agents let in (Preferences › AI Integrations › Let AI agents use this window; with the suite's AI-MCP flag, ArtCraft Launcher › Settings › AI agents).",
-            "inputSchema": object(json!({}), vec![]), "annotations": read_only("Window state")}),
-        json!({"name": "ui_inspect", "title": "Window controls",
-            "description": "The controls of the open PdfCraft window in tree order: id, role, label, value, rect (points), enabled, toggled, focused. Filter by query (words in the label), role or focused; limit caps the list. Needs the open window.",
-            "inputSchema": object(json!({"query": {"type": "string"}, "role": {"type": "string"}, "focused": {"type": "boolean"}, "limit": {"type": "integer", "minimum": 1}}), vec![]),
-            "annotations": read_only("Window controls")}),
-        json!({"name": "ui_screenshot", "title": "Window screenshot",
-            "description": "A PNG of the open PdfCraft window, or of region {x, y, width, height} in points. Needs the open window.",
-            "inputSchema": object(json!({"region": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "width": {"type": "number"}, "height": {"type": "number"}}}}), vec![]),
-            "annotations": read_only("Window screenshot")}),
         json!({"name": "ui_open", "title": "Open in the window",
             "description": "Opens a file in the open PdfCraft window, as the person would. The file must be in the agent read folder (agent_folders). Needs the open window.",
             "inputSchema": object(json!({"path": {"type": "string"}}), vec!["path"]), "annotations": acting("Open in the window")}),
@@ -219,7 +206,9 @@ fn tool_entries() -> Vec<Value> {
         json!({"name": "control_call", "title": "Window control method",
             "description": "Calls any method of the open PdfCraft window's control channel with raw params: ui.click, ui.key, ui.type, ui.set, ui.dialog.*, ui.pick, ui.commands, ui.quit and the others the automation README lists. Files stay inside the agent folders. Needs the open window.",
             "inputSchema": object(json!({"method": {"type": "string"}, "params": {"type": "object"}}), vec!["method"]), "annotations": acting("Window control method")}),
-    ]
+    ];
+    entries.extend(pdfcraft_automation::linked::window_reads());
+    entries
 }
 
 /// The control method and params a window tool sends; `Err` for bad arguments.
@@ -462,7 +451,9 @@ impl Sessions for LiveSessions {
     }
 
     fn extra_tools(&self) -> Vec<Value> {
-        tool_entries()
+        let mut entries = tool_entries();
+        entries.push(pdfcraft_automation::mcp::tool_json(&pdfcraft_automation::linked::page_show()));
+        entries
     }
 
     fn call_extra(&mut self, name: &str, args: &Value) -> Option<Result<Vec<Content>, String>> {
@@ -476,8 +467,25 @@ impl Sessions for LiveSessions {
                 vec![Content::Json(answer)]
             }));
         }
-        let (_, method) = WINDOW_TOOLS.iter().find(|(tool, _)| *tool == name)?;
-        Some(window_request(name, method, args).and_then(|(method, params)| {
+        // A high document ID always means a particular native window.
+        // Never retry it in the CLI session when the window is closed.
+        let lookup = matches!(name, "doc_list" | "doc_inspect") && args.get("doc").is_none();
+        let linked = if lookup {
+            match self.live.resolve() {
+                Ok(Route::Window(_)) => true,
+                Ok(Route::Headless(_)) => false,
+                Err(e) => return Some(Err(e)),
+            }
+        } else {
+            name == "page_show" || args["doc"].as_u64().is_some_and(|doc| doc >= 1 << 51)
+        };
+        let request = if linked {
+            Ok(("ui.mcp".to_owned(), json!({"name":name,"arguments":if args.is_null(){json!({})} else {args.clone()}})))
+        } else {
+            let (_, method) = WINDOW_TOOLS.iter().find(|(tool, _)| *tool == name)?;
+            window_request(name, method, args)
+        };
+        Some(request.and_then(|(method, params)| {
             self.check_window_folders()?;
             // With folders of its own, the request carries them: the window runs it only while
             // they are still its agent folders. They go as absolute paths, so the window compares the
@@ -507,10 +515,10 @@ impl Sessions for LiveSessions {
 
     fn instructions(&self) -> Option<&str> {
         Some(
-            "While PdfCraft's window is open and AI agents may use it (Preferences › AI Integrations › Let AI agents use this window; with the suite's AI-MCP flag, ArtCraft Launcher › Settings › AI agents), ui_state, ui_inspect, \
-             ui_screenshot, ui_open, ui_command and control_call drive that window. The document tools work on documents this session \
-             opens itself, not on the window's tabs: open and save files in the folders agent_folders names, and show a saved result in \
-             the window with ui_open.",
+            "Use doc_list or doc_inspect to find the linked active window document. Pass its exact doc ID for text_find, page_show, \
+             page_rotate, edit_undo, edit_redo and doc_save_copy. A copy requires a new path in the write folder. In Separate history you \
+             undo your own edits. Only use undo_human_edit when explicitly asked, with the fresh document.latestHumanEdit.editId. \
+             doc_open instead opens a separate headless PDF. ui_open opens a file in the visible editor.",
         )
     }
 }

@@ -96,8 +96,11 @@ impl Session {
         };
         let renumbered = !incremental && !prepared.bytes.starts_with(next.cos.bytes().as_slice()) && &next.keys == keys && state.matches(&next.cos);
         rebase(&mut next.cos, &next.keys)?;
-        for (_, cos, current_keys, _) in next.undo.iter_mut().chain(next.redo.iter_mut()) {
-            rebase(cos, current_keys)?;
+        for step in next.undo.iter_mut().chain(next.redo.iter_mut()) {
+            rebase(&mut step.cos, &step.keys)?;
+            if let Some(basis) = step.basis.as_mut() {
+                rebase(&mut basis.cos, &basis.keys)?;
+            }
         }
         next.saved = prepared.bytes;
         next.saved_keys = keys.clone();

@@ -274,6 +274,11 @@ pub(crate) fn summary(d: &Document) -> Value {
         "editable": d.read_only_reason.is_none(),
         "read_only_reason": d.read_only_reason,
         "encrypted": d.info.encrypted,
+        "revision": d.edit_generation().to_string(),
+        "historyMode": d.history_mode().name(),
+        "latestHumanEdit": d.latest_human_edit().map(|(id, label)| json!({"editId":id, "label":label.as_str()})),
+        "undoAuthor": d.next_history_edit(false,pdfcraft_engine::Participant::current()).map(|(a,_)|a.name()),
+        "redoAuthor": d.next_history_edit(true,pdfcraft_engine::Participant::current()).map(|(a,_)|a.name()),
         "undo": d.can_undo(),
         "redo": d.can_redo(),
     })

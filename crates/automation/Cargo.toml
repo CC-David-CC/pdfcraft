@@ -45,3 +45,7 @@ pdfcraft-xfa = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 rustix = { version = "1", features = ["fs"] }
+
+[[example]]
+name = "webos_registry"
+required-features = ["mcp"]

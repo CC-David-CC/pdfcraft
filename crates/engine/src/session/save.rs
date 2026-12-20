@@ -129,9 +129,15 @@ impl Session {
         reopen_as_owner(&editor.cos, &mut editor.keys);
         // Other states with the same restricted access are unlocked too; states opened with
         // other passwords (protection changed and saved since) stay as they are.
-        for (_, cos, keys, _) in editor.undo.iter_mut().chain(editor.redo.iter_mut()) {
+        let unlock = |cos: &mut pdfcraft_cos::Document, keys: &mut Keys| {
             if cos.permissions().is_some_and(|p| !p.owner) && cos.unlock(password).is_ok() {
                 reopen_as_owner(cos, keys);
+            }
+        };
+        for step in editor.undo.iter_mut().chain(editor.redo.iter_mut()) {
+            unlock(&mut step.cos, &mut step.keys);
+            if let Some(basis) = step.basis.as_mut() {
+                unlock(&mut basis.cos, &mut basis.keys);
             }
         }
         Ok(())
@@ -147,7 +153,7 @@ impl Session {
         // The saved file opens with the passwords it was saved with. The current snapshot may
         // be an older revision (undo past that save), so its own base is not the saved file.
         let mut candidates = vec![editor.saved_keys.clone(), editor.keys.clone()];
-        candidates.extend(editor.undo.iter().rev().map(|s| s.2.clone()));
+        candidates.extend(editor.undo.iter().rev().map(|s| s.keys.clone()));
         candidates.push(Keys::default());
         let (cos, keys) = candidates
             .into_iter()

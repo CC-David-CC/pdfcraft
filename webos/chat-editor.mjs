@@ -1,15 +1,7 @@
 /** A private, bounded bridge to the currently visible PDF. Never dispatch caller command names. */
-const pageNumber = {type:'integer', minimum:1, maximum:1000000};
-const command = (id,description,properties) => ({id,description,
-  parameters:{type:'object',properties,required:Object.keys(properties),additionalProperties:false}});
-export const commands = [
-  command('pdf-inspect-pages','Read the current PDF page number, total pages, rotation and unsaved status.',{}),
-  command('pdf-go-to-page','Show a numbered page in the open PDF, starting at 1.',{page:pageNumber}),
-  command('pdf-rotate-page','Rotate only the visible current PDF page 90 degrees left or right. Navigate to it first. Leaves the edit unsaved.',
-    {page:pageNumber,direction:{type:'string',enum:['left','right']}}),
-  command('pdf-history','Undo or redo one edit in the current PDF, including edits made by the user.',
-    {direction:{type:'string',enum:['undo','redo']}})
-];
+// QCodex discovers the generated MCP registry. Keep the reviewed page
+// dispatchers for existing desktop controls without registering aliases.
+export const commands = Object.freeze([]);
 
 function requireCurrent(value) {
   if (!value) throw Error('Return to the PDF, finish the current action and request a fresh review.');

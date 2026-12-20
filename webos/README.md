@@ -78,6 +78,65 @@ Preferences use the supplied account key without an unscoped `pdfcraft`/
 and disables writing that global record. Account preference namespaces are not
 server synchronization or isolation from trusted same-origin code.
 
+## QCodex and the linked PDF
+
+The app exports `pdfcraftServer` from `@webos/pdfcraft/mcp`. The selected desktop
+assembly supplies `craftServer`, the tool catalog and the authenticated writer.
+Expose the `pdfcraft` provider using the same `craftGuest` integration as the other
+Craft apps. Load `pdfcraft/mcp-tools.json` from the matching component build.
+No hand-written PDF actions are registered with the guest.
+
+The Rust example `webos_registry` generates this file from the same document and
+window definitions used at runtime. Inspect the exact set for a checkout with
+
+```sh
+cargo run --locked --quiet -p pdfcraft-automation --example webos_registry
+```
+
+The browser projection keeps single-document operations and removes desktop-only
+file arguments. A note or highlight needs no attachment file. Text watermarks and
+solid backgrounds need no external image. The browser cannot invoke arbitrary
+control methods, local paths, devices, trust changes or external programs.
+A new single-document tool is included when its schema passes the projection in
+`crates/automation/src/linked.rs`. Check its side effects and add a behavioral
+test before exposing a new capability.
+
+The desktop routes `api.pdfcraft` to the private `pdfcraft-mcp` writer and checks
+the selected window number. The editor supplies its own document ID, verifies
+the current revision and consumes one grant per call. Any new human edit
+requires a fresh `doc_inspect`, `doc_info` or `doc_list` before writing.
+`ui_state`, `ui_inspect` and `ui_screenshot` inspect the shared editor. Screenshots
+and page renders use MCP image content. Account profile settings stay private.
+
+With no window linked, `doc_open` opens and links a PDF under `/workspace/`.
+`doc_save_copy` creates a new account PDF through Files and checks its digest and
+accepted revision. The original binding, unsaved changes and undo histories stay
+in place. If confirmation is lost, check Files before taking another action.
+The [native MCP guide](../docs/mcp.md#working-together-on-one-pdf) explains
+**Separate** and **Shared** history, the guarded human undo tool and conflicts.
+
+### Reproduce the collaboration check
+
+Use a disposable three-page PDF with unique text on page two. Open the original
+and find the phrase. Have the person rotate the first page and the agent rotate
+the second page. Undo each change independently, then redo both. Switch to
+Shared and undo across participants. Switch back, leave only page two rotated,
+save a new copy and reopen both. Check text, page count and rotations in an
+independent reader. Check that an old edit ID, a different window and an existing
+copy path are refused. Run the app-level regression checks with
+
+```sh
+cargo test --locked -p pdfcraft-engine --lib participant::
+cargo test --locked -p pdfcraft-automation --test linked
+cargo test --locked -p pdfcraft-ui-egui --lib linked_undo
+node --experimental-vm-modules --test webos/tests/*.test.mjs
+python3 -m unittest discover -s webos/tests
+```
+
+The desktop assembly must register the provider and include the screenshot and
+render tools in its image response budget. Building this repository alone does
+not change a running WebOS installation.
+
 ## Development build
 
 Use the toolchain pinned in `webos/rust-toolchain.toml`, Trunk 0.21.14 and the locked

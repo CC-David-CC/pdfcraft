@@ -9931,7 +9931,7 @@ fn a_new_layout_after_a_runaway_change_script_runs_no_layout_ready_scripts() {
 
 /// What the last edit (the top of the undo stack) said it changed.
 fn last_scope(s: &Session, id: DocId) -> crate::history::Scope {
-    s.get(id).unwrap().editor.as_ref().unwrap().undo.last().unwrap().3
+    s.get(id).unwrap().editor.as_ref().unwrap().undo.last().unwrap().scope
 }
 
 /// The view's entry for field `name`: its page index and first widget's rectangle.

@@ -38,6 +38,7 @@ struct PendingSave {
 struct LiveState {
     document: DocId,
     generation: u64,
+    history_epoch: u64,
     drafts: Vec<Edit>,
     dirty: bool,
     typed_text: Vec<String>,
@@ -156,6 +157,10 @@ impl PdfCraftApp {
     /// text box or moving focus. Password-field edits are stripped by the engine snapshotter.
     fn host_draft_edits(&self) -> Result<Vec<Edit>, String> {
         let (_, id) = self.host_owned_ids().ok_or("no owned PDF")?;
+        self.document_drafts(id)
+    }
+
+    pub(crate) fn document_drafts(&self, id: DocId) -> Result<Vec<Edit>, String> {
         let doc = self.session.get(id).ok_or("no active PDF")?;
         let mut edits = Vec::new();
         for view in self.views.iter().filter(|v| v.id == id) {
@@ -200,7 +205,7 @@ impl PdfCraftApp {
         // a close/pause confirmation. This private string never enters inspect or persistence.
         let blocked_text =
             self.views.iter().filter(|v| v.id == id).filter_map(|v| v.session.content.draft.as_ref().map(|d| d.text.clone())).collect();
-        let key = LiveState { document: id, generation, drafts, dirty, typed_text: blocked_text };
+        let key = LiveState { document: id, generation, history_epoch: doc.history_epoch(), drafts, dirty, typed_text: blocked_text };
         let Some(host) = self.document_host.as_mut() else { return Value::Null };
         if host.last_native.as_ref() != Some(&key) {
             host.revision = host.revision.saturating_add(1);
@@ -561,6 +566,27 @@ mod tests {
         );
         assert!(enabled.is_ok(), "initialize document host for save tests: {enabled:?}");
         (ctx, app, calls)
+    }
+
+    #[test]
+    fn linked_undo_cannot_cross_a_history_mode_change_or_a_pending_save() {
+        let (ctx, mut app, _) = hosted();
+        let id = app.active_ids().unwrap().1;
+        app.document_host_command(&ctx, "file.new", &json!({}), Some(id)).unwrap();
+        let req = |revision: Value| json!({"name":"edit_undo","arguments":{"doc":id.0},"documentId":id.0.to_string(),"revision":revision});
+        let inspect = |app: &mut PdfCraftApp| app.host_document_state()["documents"][0]["revision"].clone();
+        let before = req(inspect(&mut app));
+        assert!(app.linked_target(&before).is_ok());
+        app.session.set_history_mode(id, pdfcraft_engine::HistoryMode::Shared).unwrap();
+        assert!(app.linked_target(&before).is_err());
+        assert!(!app.session.get(id).unwrap().dirty);
+        let mut now = req(inspect(&mut app));
+        assert!(app.linked_target(&now).is_ok());
+        now["documentId"] = json!("999");
+        assert!(app.linked_target(&now).is_err());
+        app.document_host_command(&ctx, "file.saveAs", &json!({"path":"Documents/blank.pdf"}), Some(id)).unwrap();
+        let saving = req(inspect(&mut app));
+        assert!(app.linked_target(&saving).is_err());
     }
 
     #[test]

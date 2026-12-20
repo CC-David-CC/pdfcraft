@@ -72,6 +72,15 @@ impl Automation {
             }
             "doc_close" => self.doc_close(&a)?,
             "doc_save" => self.doc_save(&a)?,
+            "doc_save_copy" => {
+                let path = self.resolve(a.str("path")?, true)?;
+                crate::linked::save_copy(&self.session, self.doc(&a)?.id, &path)?
+            }
+            "undo_human_edit" => {
+                let id = self.doc(&a)?.id;
+                let label = self.session.undo_human_edit(id, a.str("editId")?).map_err(failed)?;
+                json!({"undone":label.to_string(),"document":summary(self.doc(&a)?)})
+            }
             "doc_rename" => self.doc_rename(&a)?,
             "doc_set_info" => {
                 let edit = Edit::SetInfo { key: a.str("key")?.into(), value: a.str("value")?.into() };

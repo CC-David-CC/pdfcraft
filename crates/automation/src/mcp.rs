@@ -159,7 +159,10 @@ impl<S: Sessions> McpServer<S> {
             msg,
             |req| {
                 let params = req.params.cloned().unwrap_or(Value::Null);
-                guarded_dispatch(req.method, || self.dispatch(req.method, &params)).map_err(|(code, message)| RpcError::new(code, message))
+                // Set authorship at the MCP boundary. Embedders of Automation
+                // can still operate on their own session as the local editor.
+                guarded_dispatch(req.method, || pdfcraft_engine::Participant::Agent.run(|| self.dispatch(req.method, &params)))
+                    .map_err(|(code, message)| RpcError::new(code, message))
             },
             |_| {},
         )
@@ -553,7 +556,7 @@ impl<S: Sessions> McpServer<S> {
     }
 }
 
-fn tool_json(t: &crate::ToolDef) -> Value {
+pub fn tool_json(t: &crate::ToolDef) -> Value {
     json!({
         "name": t.name,
         "title": t.title,

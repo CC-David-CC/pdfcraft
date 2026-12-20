@@ -54,6 +54,8 @@ fn main() {
                         .i18n(pdfcraft_ui_egui::i18n::host_catalogs())
                         .build();
                     let mut app = PdfCraftApp::with_host(Arc::new(app_host), AppServices::system(&cc.egui_ctx, intake));
+                    let mut tools = pdfcraft_automation::linked::WindowTools::default();
+                    app.install_window_tools(move |session, id, name, args| tools.call(session, id, name, args));
                     app.session = std::mem::take(&mut app.session).with_wall_clock(
                         || (js_sys::Date::now() / 1000.0).floor() as i64,
                         // JavaScript reports minutes west of UTC; the session uses seconds east.

@@ -52,6 +52,7 @@ pub use create_ui::Clip;
 pub use sign_ui::{DigitalIdEntry, SignDraft, SignGraphic, SignStep};
 mod dialogs;
 pub mod document_host;
+mod linked;
 mod shown_boxes;
 pub use edit_text_ui::{CropMode, ImageSelection};
 mod editing;
@@ -270,6 +271,7 @@ pub struct PdfCraftApp {
     /// Whether the rail's view controls sit in a bar above the document instead of in the rail (#5240).
     pub rail_controls_top: bool,
     pub session: Session,
+    pub(crate) window_tools: Option<linked::WindowHandler>,
     /// The interface language signature status captions were last drawn in.
     pub(crate) status_captions_lang: Option<i18n::Lang>,
     pub views: Vec<DocView>,
