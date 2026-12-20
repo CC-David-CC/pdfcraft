@@ -126,9 +126,10 @@ export function pdfWriter({read,readRevision,context,authorize,dispatch,saveCopy
         const turn=pageTurn?.();
         if (turn) {
           requireCurrent(sameTarget(previous,turn));
-          // Only an inspection can follow an already running Next/Previous.
-          // Check the per-call grant even while the native view is inert.
-          const safe=(inspect.has(name) || windowReads.has(name)) && previous.revision===turn.revision;
+          // Never queue an edit or wait on a dialog. Only an explicit
+          // document inspection may follow a confirmed human rotation.
+          const safe=turn.rotate ? turn.confirmed && inspect.has(name) :
+            (inspect.has(name) || windowReads.has(name)) && previous.revision===turn.revision;
           const deadline=Date.now()+1500;
           for (let i=0; safe && !turn.finished && !turn.stale && turn.untouched() && i<60 && Date.now()<deadline; i++) {
             await new Promise(resolve=>setTimeout(resolve,25));
@@ -138,7 +139,9 @@ export function pdfWriter({read,readRevision,context,authorize,dispatch,saveCopy
             // The host also requires the one-use grant for a pre-dispatch refusal.
             requireCurrent(await authorize(candidate,{...turn.owner,operation})===true);
             active();
-            return refused('The request was not run. Check the PDF after page navigation finishes.');
+            return refused(turn.rotate ?
+              'The request was not run. Finish rotating the page and use doc_inspect before editing.' :
+              'The request was not run. Check the PDF after page navigation finishes.');
           }
         }
         const before=await read();

@@ -61,7 +61,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   });
   const activeState = () => nativeState?.documents.find(document => document.id === currentDocument);
   const dirty = () => loaded && !!nativeState?.documents.some(document => document.dirty);
-  let turning = false, navigation;
+  let turning = false, navigation, rotationPrompt;
   const documentBusy = () => pendingDocuments.size > 0 || !!nativeState?.documents.some(document => document.pendingSaves > 0) || commandPending > 0 || initializing || dialogs.active;
   const pending = () => turning || documentBusy();
   for (const [label, action] of [['Previous page','view.previous_page'],['Next page','view.next_page'],['Rotate page…','rotate']]) {
@@ -103,8 +103,12 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   let hostEpoch=0;
   function changed({invalidateClose = true, turn, revisionOnly = false} = {}) {
     if (!revisionOnly) hostEpoch++;
-    // Only this page control's own pending/settled transitions are harmless.
-    if (navigation && navigation !== turn) navigation.stale = true;
+    // A confirmed manual rotation can publish one new revision before
+    // its angle is checked. A second change cannot be part of this turn.
+    if (navigation && navigation !== turn) {
+      if (revisionOnly && navigation.rotate && !navigation.rotated) navigation.rotated = activeState().revision;
+      else navigation.stale = true;
+    }
     if (disposed) return; lifecycleRevision++; if (invalidateClose) closeIntent = null;
     pageAvailability();
     const binding = bindingSnapshot(), fingerprint = JSON.stringify(binding);
@@ -393,15 +397,17 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       }
       return {page:active.page,count:doc.pages,revision:activeState().revision};
     }
-    // Record only a plain UI page turn. Chat availability must never gate
-    // the human control (e.g. an unfinished composition inside the frame).
-    if (!rotate && inputEpoch) {
+    // While a rotation is awaiting human confirmation, the writer can
+    // only decline. Chat availability must never gate a human control.
+    if (inputEpoch) {
       try {
         const start = chatContext();
-        navigation = {...start,revision:activeState().revision,untouched:()=>inputEpoch()===start.input};
-      } catch { navigation = undefined; }
+        const action = {...start,rotate,revision:activeState().revision,untouched:()=>inputEpoch()===start.input};
+        if (rotate) rotationPrompt = action;
+        else navigation = action;
+      } catch { navigation = rotationPrompt = undefined; }
     }
-    const turn = navigation;
+    const turn = navigation ?? rotationPrompt;
     turning = true;
     frame.inert = true;
     clearPageNote();
@@ -418,8 +424,17 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       if (rotate) {
         const command = await dialogs.rotate(page);
         if (!command) return;
+        if (turn) {
+          navigation = turn;
+          rotationPrompt = undefined;
+          turn.confirmed = true;
+        }
         const angle = async () => {
           const pdf = await run('document.inspect');
+          // A waiting reader must see this exact revision of the owned PDF.
+          const doc = pdf.state?.documents?.[0];
+          if (turn && (pdf.state?.active !== owner.documentId || pdf.state.documents?.length !== 1 ||
+              doc?.id !== owner.documentId || doc.pendingSaves !== 0 || doc.revision !== activeState()?.revision)) turn.stale = true;
           const degrees = pdf.pages?.[page-1]?.rotation;
           if (pdf.id !== Number(owner.documentId) || pdf.pages?.length !== count || !Number.isInteger(degrees)) {
             throw Error('Could not check the rotation. Review page ' + page + '.');
@@ -430,6 +445,11 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
         await run(command,guard);
         const expected = (old + (command === 'page.rotate' ? 90 : 270)) % 360;
         if (await angle() !== expected) throw Error('Could not verify the rotation. Review page ' + page + '.');
+        if (turn) {
+          turn.verified = turn.revision === before.revision && turn.rotated === activeState().revision &&
+            BigInt(turn.rotated) > BigInt(before.revision);
+          turn.revision = turn.rotated;
+        }
         confirmPage(page, 'Page ' + page + (command === 'page.rotate' ? ' rotated right.' : ' rotated left.'));
       } else {
         const forward = action === 'view.next_page';
@@ -445,7 +465,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       if (!disposed) pageNote.textContent = /^page[.]rotate(?:_ccw)? is unavailable$/.test(error.message)
         ? 'Rotation is unavailable. Check the PDF editing permissions.' : error.message;
     } finally {
-      navigation = undefined;
+      navigation = rotationPrompt = undefined;
       turning = false;
       if (!disposed) {frame.inert = paused || !loaded; changed();}
       if (turn) turn.finished = lifecycleRevision;
@@ -565,7 +585,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   }
   if (chatEnabled) registerChatEditor(Object.freeze({
     openWriter:pdfWriter({read:readWriterState,readRevision:readWriterRevision,context:chatContext,authorize,saveCopy:saveWriterCopy,
-      pageTurn:()=>navigation,
+      pageTurn:()=>navigation??rotationPrompt,
       dispatch:request=>api().request('ui.mcp',request)}),
     ...createChatEditor({
       api,authorize,context:chatContext,

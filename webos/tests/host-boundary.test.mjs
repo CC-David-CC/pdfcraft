@@ -618,13 +618,113 @@ test('a change during authorization after navigation still blocks the read',asyn
   assert.deepEqual(f.dispatched,[]);
 });
 
-test('only plain navigation may delay a read, never a Rotate confirmation',async t=>{
+function chooseRotation(f,label){
+  const dialog=f.view.element.children.at(-1);
+  assert.equal(dialog.dataset.kind,'rotate');
+  dialog.children.at(-1).children.find(n=>n.textContent===label).dispatchEvent(new Event('click'));
+}
+
+test('a Rotate confirmation never delays a request or releases its grant for reuse',async t=>{
   const f=await navigationFixture(t);
   f.tap('Rotate page…');
   await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(f.view.element.children.at(-1).dataset.kind,'rotate');
-  await assert.rejects(f.send('ui_state'),/unavailable/);
+  for(const name of ['ui_state','doc_inspect','page_rotate','edit_undo','doc_save_copy']){
+    const grant={};
+    const reply=await Promise.race([f.send(name,grant),new Promise(resolve=>setImmediate(resolve))]);
+    assert.equal(reply?.isError,true,name);
+    assert.match(reply.content[0].text,/not run/i);
+    assert.equal(f.issued.at(-1),grant);
+    await assert.rejects(f.send(name,grant));
+  }
   assert.deepEqual(f.dispatched,[]);
+  chooseRotation(f,'Cancel');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(f.pdf.angles,[0,0,0]);
+  assert.equal((await f.send('doc_inspect')).isError,false);
+});
+
+async function heldRotation(t,phase='verify'){
+  const f=await navigationFixture(t),native=f.endpoint.request.bind(f.endpoint);
+  f.pdf.page=1;
+  f.tap('Rotate page…');
+  await new Promise(resolve=>setImmediate(resolve));
+  chooseRotation(f,'Cancel');
+  await new Promise(resolve=>setImmediate(resolve));
+  let inspections=0;
+  const held=Promise.withResolvers();
+  f.endpoint.request=async(method,params)=>{
+    const final=params?.command==='document.inspect' && ++inspections===2;
+    if(phase==='before'?params?.command==='page.rotate':final){
+      held.resolve();
+      await f.gate.promise;
+    }
+    const result=await native(method,params);
+    if(final && phase==='pending save')result.state.documents[0].pendingSaves=1;
+    return result;
+  };
+  f.tap('Rotate page…');
+  await new Promise(resolve=>setImmediate(resolve));
+  chooseRotation(f,'90° right');
+  await held.promise;
+  assert.deepEqual(f.pdf.angles,[phase==='before'?0:90,0,0]);
+  assert.equal(f.frame.inert,true);
+  assert.equal((await f.view.inspect()).documents[0].revision,phase==='before'?'1':'2');
+  return f;
+}
+
+test('a stale write during manual rotation verification is refused once and only a fresh inspection can follow',async t=>{
+  for(const name of ['doc_list','doc_info','doc_inspect']){
+    const f=await heldRotation(t,name==='doc_info'?'before':'verify');
+    for(const op of ['page_rotate','edit_undo','doc_save_copy','ui_click','page_show','ui_state']){
+      const grant={};
+      const reply=await Promise.race([f.send(op,grant),new Promise(resolve=>setImmediate(resolve))]);
+      assert.equal(reply?.isError,true,op);
+      assert.match(reply.content[0].text,/not run/i);
+      assert.equal(f.issued.at(-1),grant);
+      await assert.rejects(f.send(op,grant));
+    }
+    const grant={};
+    const pending=f.send(name,grant);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(f.dispatched,[]);
+    f.gate.resolve();
+    assert.equal((await pending).isError,false);
+    await assert.rejects(f.send(name,grant));
+    assert.deepEqual(f.dispatched.map(r=>[r.name,r.revision]),[[name,'2']]);
+    assert.deepEqual(f.pdf.angles,[90,0,0]);
+    assert.deepEqual(f.writes,[]);
+  }
+});
+
+test('a rejected overlap does not advance the writer revision even after rotation settles',async t=>{
+  const f=await heldRotation(t);
+  assert.equal((await f.send('page_rotate')).isError,true);
+  f.gate.resolve();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal((await f.send('edit_undo')).status,'document-changed');
+  assert.deepEqual(f.dispatched,[]);
+  assert.equal((await f.send('doc_inspect')).isError,false);
+  assert.deepEqual(f.dispatched.map(r=>r.revision),['2']);
+});
+
+test('a read following a confirmed rotation still requires an unchanged authorized target and verified angle',async t=>{
+  for(const mode of ['session','cancel','denied','input','binding','revision','pending save','another action','angle']){
+    const f=await heldRotation(t,mode);
+    let cancelled=false;
+    const pending=f.send('doc_list',{denied:mode==='denied'},()=>assert.equal(cancelled,false))
+      .then(result=>result.isError,()=>true);
+    if(mode==='session')f.signal.abort();
+    if(mode==='cancel')cancelled=true;
+    if(mode==='input')f.frame.contentWindow.dispatchEvent(new Event('keydown'));
+    if(mode==='binding')await f.view.execute(f.request('file.saveAs',{path:'Documents/New.pdf'}),f.authority);
+    if(mode==='revision')await f.endpoint.request('ui.documentHost',{command:'test.edit'});
+    if(mode==='another action')f.tap('Next page');
+    if(mode==='angle')f.pdf.angles[0]=180;
+    f.gate.resolve();
+    assert.equal(await pending,true,mode);
+    if(['revision','pending save','another action','angle'].includes(mode))assert.equal(f.issued.length,1,mode);
+    assert.deepEqual(f.dispatched,[],mode);
+  }
 });
 
 test('a stalled page turn expires without a late dispatch or an automatic retry',async t=>{
