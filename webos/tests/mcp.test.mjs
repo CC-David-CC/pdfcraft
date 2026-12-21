@@ -33,7 +33,7 @@ function fixture() {
     saveCopy:async(path,before,signal,guard,prepare)=>{
       guard();
       copies.push({path,prepared:await prepare()});
-      return 17;
+      return {bytes:17,sha256:'a'.repeat(64),acceptedRevision:'01234567-89ab-4cde-8000-111111111111.1'};
     }
   };
   env.open=async()=>{
@@ -97,6 +97,10 @@ test('the Files writer owns the destination and window reads omit private profil
   assert.deepEqual(e.copies,[{path:'Documents/Result.pdf',prepared:{revision:'1',copy:'bytes'}}]);
   assert.deepEqual(e.calls[0].arguments,{doc:42});
   assert.equal(response.status,'copied');
+  assert.deepEqual(response.copyVersion,{sha256:'a'.repeat(64),acceptedRevision:'01234567-89ab-4cde-8000-111111111111.1'});
+  assert.ok(Object.isFrozen(response.copyVersion));
+  assert.equal(JSON.stringify(response.content).includes(response.copyVersion.sha256),false);
+  assert.equal(JSON.stringify(response.content).includes(response.copyVersion.acceptedRevision),false);
   assert.deepEqual(JSON.parse(response.content[0].text),{doc:42,bytes:17,path,savedCopy:true});
   const state=await send('ui_state');
   assert.deepEqual(JSON.parse(state.content[0].text),{active:{doc:42},documents:[{doc:42}]});

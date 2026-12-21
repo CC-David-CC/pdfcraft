@@ -182,7 +182,14 @@ export function pdfWriter({read,readRevision,context,authorize,dispatch,saveCopy
           const after=await read();
           guard();
           requireCurrent(after.revision===before.revision);
-          return {status:'copied',...result({doc,path:args.path,savedCopy:true,bytes:saved})};
+          // Only the desktop needs a version pin to reopen this exact copy.
+          // File versions never travel in the function output or transcript.
+          requireCurrent(Number.isSafeInteger(saved?.bytes) && saved.bytes>0 &&
+            typeof saved.sha256==='string' && /^[0-9a-f]{64}$/.test(saved.sha256) &&
+            typeof saved.acceptedRevision==='string' &&
+            /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.[1-9][0-9]{0,18}$/.test(saved.acceptedRevision));
+          const copyVersion=Object.freeze({sha256:saved.sha256,acceptedRevision:saved.acceptedRevision});
+          return {status:'copied',copyVersion,...result({doc,path:args.path,savedCopy:true,bytes:saved.bytes})};
         }
         let value;
         try {

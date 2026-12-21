@@ -581,7 +581,8 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     guard();
     const saved=identity(destination,receipt);
     if (saved.sha256!==sha256 || !saved.acceptedRevision) throw Error('Check Files before trying another copy.');
-    return bytes.length;
+    // Keep the Files identity on the trusted host side of the bridge.
+    return {bytes:bytes.length,sha256,acceptedRevision:saved.acceptedRevision};
   }
   if (chatEnabled) registerChatEditor(Object.freeze({
     openWriter:pdfWriter({read:readWriterState,readRevision:readWriterRevision,context:chatContext,authorize,saveCopy:saveWriterCopy,

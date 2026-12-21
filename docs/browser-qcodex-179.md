@@ -1,5 +1,21 @@
 # Find a page and rotate a PDF copy with browser QCodex 0.179
 
+## Reopening the saved copy through QCodex
+
+After `mcp__pdfcraft__doc_save_copy` succeeds, ask QCodex to open the exact
+new path with `mcp__pdfcraft__doc_open` and inspect it. In the matching
+Desktop and QCodex builds the original stays open with its unsaved edits.
+Only the new copy gets the active link. A person can still use Files to
+inspect either document.
+
+The editor passes the confirmed Files revision and digest to Desktop.
+Those checks stay local. Changing the original, replacing the saved copy,
+or using a different path prevents the handoff. The browser checks covered
+a matching copy, another revision with identical bytes, an intervening
+edit and independent verification of both PDFs.
+
+## Earlier browser checks
+
 **21 December 2026 · Browser QCodex 0.179.0 · [ksu.codes](https://ksu.codes/)**
 
 Viewer `44d8252d` offered 150 functions under `mcp__pdfcraft`. The five-editor profile
