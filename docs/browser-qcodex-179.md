@@ -1,5 +1,17 @@
 # Find a page and rotate a PDF copy with browser QCodex 0.179
 
+## Signed browser check on 21 December 2026
+
+[ksu.codes](https://ksu.codes/) · browser QCodex 0.179.0 · viewer `daa756588e8b`
+
+Ask QCodex to find a phrase, rotate that page, save a new PDF and reopen the copy. Specify a fresh filename and keep the original open until you see both windows.
+
+In the signed run, `mcp__pdfcraft__doc_save_copy` returned the requested path. The agent used `mcp__pdfcraft__doc_open` on that exact copy and found the phrase on page 2 again. One search overlapped an inspection and succeeded on retry. There was one rotation and one copy save.
+
+An independent check found three pages with rotations of 0°, 90° and 0°. The original matched its initial bytes. A fresh browser reopened the matching copy through Files. All 150 browser PdfCraft functions were available in the full 253-function menu. The test exercised a subset.
+
+The signed Qwen4 run used 12 requests including the title, took 582 seconds and settled at 7,627 CC. Reopening from Files in a fresh browser used no model requests. These are results from one test.
+
 ## Reopening the saved copy through QCodex
 
 After `mcp__pdfcraft__doc_save_copy` succeeds, ask QCodex to open the exact
