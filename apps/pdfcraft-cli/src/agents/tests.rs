@@ -254,3 +254,18 @@ fn a_closed_app_keeps_the_commands_own_folders_as_given() {
     assert!(folders["write_folder"].is_null(), "{folders}");
     let _ = std::fs::remove_dir_all(base);
 }
+
+#[test]
+fn idle_window_is_refreshed_before_sending_the_next_edit() {
+    let token = generate_token().unwrap();
+    let (port, count) = fake_window(token.clone());
+    let mut client = Window::new(port, token);
+    client.call("ping", json!({})).unwrap();
+    let initial = client.conn.as_ref().unwrap().1.local_addr().unwrap();
+    client.call("ping", json!({})).unwrap();
+    assert_eq!(initial, client.conn.as_ref().unwrap().1.local_addr().unwrap());
+    client.last_request -= security::IO_TIMEOUT;
+    client.call("page_add_text", json!({})).unwrap();
+    assert_ne!(initial, client.conn.as_ref().unwrap().1.local_addr().unwrap());
+    assert_eq!(count.load(Ordering::SeqCst), 3);
+}

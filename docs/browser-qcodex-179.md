@@ -1,8 +1,29 @@
 # Find a page and rotate a PDF copy with browser QCodex 0.179
 
-**20 December 2026 · Isolated browser review.** The 274-function review catalog includes 150
-PdfCraft functions. The signed `e0108600` profile offered 28 app functions and excluded PdfCraft.
-Only selected workflows were exercised end to end.
+**21 December 2026 · Browser QCodex 0.179.0 · [ksu.codes](https://ksu.codes/)**
+
+Viewer `44d8252d` offered 150 functions under `mcp__pdfcraft`. The five-editor profile
+offered 236 app functions across eight namespaces. Its terminal tools are counted separately.
+The signed checks used Qwen4 on R730 and disposable files. Costs describe individual runs.
+
+A signed chat located a phrase on page 2 and rotated that page by 90 degrees.
+Independent checks of both downloads and a new browser confirmed the new PDF and the
+unchanged original. The agent could not reopen the copy while the original was linked.
+Use Files to inspect the copy separately on this release. This run used 13 requests
+including the title and settled at 45,109 CC.
+
+## Linux desktop with QCodex
+
+The native server listed **233 tools**. A visible Linux window saved a PDF and a copy. The desktop has a wider command set.
+Install matching `pdfcraft` and `pdfcraft-cli` binaries and configure the `pdfcraft` MCP
+server in your QCodex profile. Use `pdfcraft-cli mcp --when-closed launch` as the command
+in a graphical session. Set `--automation-read-root` and `--automation-write-root` to a dedicated project directory.
+See the [native MCP guide](mcp.md) for file access and connection options.
+
+The check left the window idle for 34 seconds before continuing. The connection refresh happens before a command. An uncertain edit is never replayed automatically.
+The controlled window skips the startup update prompt. Manual update checks remain available.
+The desktop tests used the native QCodex app server with scripted calls. They do not establish
+that a model will select every listed tool.
 
 ## Try a three-page document
 
@@ -15,7 +36,7 @@ Use a disposable PDF with a unique phrase on page 2.
 3. Use **Save As** with a new filename. Reopen both PDFs. Check the page count, text and angles.
    Only page 2 of the copy should have changed.
 
-In the signed-in review build, start with an unedited PDF and choose its window under
+In the signed-in browser, start with an unedited PDF and choose its window under
 **Apps → Edit together**. Use a test file whose text and previews can be shared with the model and
 saved chat.
 
@@ -66,11 +87,7 @@ refused while the link stayed intact.
 ### Test coverage and gaps
 
 All 62 local WebOS tests passed, including the
-[host checks](../webos/tests/host-boundary.test.mjs). In the separate
-[QCodex integration suite](https://github.com/CC-David-CC/webos-qcodex/blob/229c79c2a23d24ddfeeda231e3471c52837414f961e47b0ca9b9a1fe77fafc22/tests/pdfcraft-mcp.integration.mjs#L403-L416),
-13 of 14 tests passed. Its human-edit fixture omits the `readRevision` callback supplied by the
-[browser host](../webos/index.mjs). The recovery case passed in a diagnostic copy with that
-callback. The checked-in fixture still needs updating.
-
-Physical phone input, signed ARM64 natural-language requests, production storage and billing remain
-unverified.
+[host checks](../webos/tests/host-boundary.test.mjs). The
+[QCodex fixture](https://github.com/CC-David-CC/webos-qcodex/blob/bdaf1f20dc67f981c8cf9005e5ef1b9abb65c3a85404e375b59053a0679414ab/tests/pdfcraft-mcp.integration.mjs)
+now supplies the revision callback used by the browser host. The recovery test passed.
+Physical phones and agent-only reopening of a saved copy still need verification.

@@ -745,7 +745,8 @@ fn app_creator<'a>(
             }
             set_taskbar_icon(window);
         }
-        app.set_startup_update_check(!is_nightly());
+        // An update dialog blocks the first document opened through MCP. Help can still check on request.
+        app.set_startup_update_check(!is_nightly() && control.is_none() && !craft::automation::agents::mcp_flag());
         app.printer_source = Some(pdfcraft_ui_egui::system_printers());
         app.two_sided_source = Some(pdfcraft_ui_egui::system_two_sided());
         app.os_key_store_ids = cfg!(any(target_os = "macos", target_os = "windows"));
