@@ -205,11 +205,18 @@ no client configuration of its own; you register plain `pdfcraft-cli mcp`
   - `ui_state`, `ui_inspect`, `ui_screenshot`, `ui_open`, `ui_command` and `control_call` (any
     `ui.*` method, such as `ui.click`, `ui.key`, `ui.pick` or `ui.quit`) drive the open window.
   - `doc_list` and `doc_inspect` without arguments identify the active PDF when the
-    window is linked. Pass that exact `doc` for a live document tool. A tab change, a
+    window is linked. An empty desktop window returns `{"documents":[]}`. Wait for
+    the opened PDF to appear before editing. Requests with a document ID or revision
+    still require a matching target. Pass that exact `doc` for a live document tool. A tab change, a
     pending edit or a mismatched document can cause the tool to refuse. Inspect again.
   - `ui_open` opens a file in the visible editor. `doc_open` still creates a separate CLI
     document with its own ID and history. Keep that ID for subsequent headless calls.
-    The headless session lasts until the command exits.
+    Use `doc_save` with that separate CLI session. It lasts until the command exits.
+  - For the visible document, `doc_save_copy` writes to a new absolute path under the
+    agent write folder. The original stays open. In `--compact` mode, pass
+    `{"name":"doc_save_copy"}` to `tool_search` to get the schema. Then pass
+    `{"name":"doc_save_copy","arguments":{"doc":123,"path":"/work/project/Copy.pdf"}}`
+    to `tool_call`, substituting the active document ID and your own unused file path.
   - `agent_folders` tells the agent which folders it may use (`read_folder`, `write_folder`, and
     `confined`).
   - With the app closed, the closed-app choice decides (`--when-closed` overrides it; the default

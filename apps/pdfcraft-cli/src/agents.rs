@@ -203,7 +203,9 @@ fn tool_entries() -> Vec<Value> {
         json!({"name": FOLDERS_TOOL, "title": "Agent folders", "description": FOLDERS_TOOL_DESCRIPTION,
             "inputSchema": object(json!({}), vec![]), "annotations": read_only("Agent folders")}),
         json!({"name": "ui_open", "title": "Open in the window",
-            "description": "Opens a file in the open PdfCraft window, as the person would. The file must be in the agent read folder (agent_folders). Needs the open window.",
+            "description": "Open a PDF in the visible window. Use an absolute path in the read folder from agent_folders. \
+                            After loading, get the active doc ID with doc_inspect. To save a copy, use doc_save_copy with a new absolute \
+                            path in the write folder. The separate headless session uses doc_open and doc_save.",
             "inputSchema": object(json!({"path": {"type": "string"}}), vec!["path"]), "annotations": acting("Open in the window")}),
         json!({"name": "ui_command", "title": "Run a window command",
             "description": "Runs a PdfCraft menu command by id in the open window, as the menu would (control_call with method ui.commands lists the ids and whether each can run now). Needs the open window.",

@@ -65,6 +65,19 @@ impl PdfCraftApp {
     }
 
     pub(crate) fn linked_tool(&mut self, ctx: &egui::Context, p: &Value) -> Result<Value, String> {
+        // An unbound desktop query can list an empty window. An explicit
+        // document or revision still needs a matching target.
+        if matches!(p["name"].as_str(), Some("doc_list" | "doc_inspect"))
+            && p.as_object().is_some_and(|o| o.len() == 2)
+            && p["arguments"].as_object().is_some_and(|o| o.is_empty())
+            && self.document_host.is_none()
+            && self.views.is_empty()
+            && self.session.docs().is_empty()
+            && !self.modal_open()
+            && !self.palette_open
+        {
+            return Ok(json!({"documents":[]}));
+        }
         let (index, id) = self.linked_target(p)?;
         let name = p["name"].as_str().ok_or("Missing PDF tool name.")?;
         let args = &p["arguments"];
@@ -163,5 +176,32 @@ impl PdfCraftApp {
         if let Some(cmd) = command {
             self.execute(ui.ctx(), cmd);
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_window_lists_no_pdfs_without_accepting_a_document_target() {
+        let ctx = egui::Context::default();
+        PdfCraftApp::install_runtime(&ctx);
+        let mut app = PdfCraftApp::for_unit_tests();
+        assert!(app.active_ids().is_none());
+        for name in ["doc_list", "doc_inspect"] {
+            let list = json!({"name":name,"arguments":{}});
+            let value = app.linked_tool(&ctx, &list).unwrap();
+            assert_eq!(value, json!({"documents":[]}));
+            for args in [json!({"doc":1}), json!({"doc":null}), json!([]), json!(null)] {
+                assert!(app.linked_tool(&ctx, &json!({"name":name,"arguments":args})).is_err());
+            }
+            let bound = json!({"name":name,"arguments":{},"documentId":"1","revision":1});
+            assert!(app.linked_tool(&ctx, &bound).is_err());
+        }
+        for name in ["doc_info", "doc_save_copy", "edit_undo", "render_preview"] {
+            assert!(app.linked_tool(&ctx, &json!({"name":name,"arguments":{}})).is_err());
+        }
+        assert!(app.views.is_empty() && app.session.docs().is_empty());
     }
 }

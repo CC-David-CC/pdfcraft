@@ -42,16 +42,64 @@ including the title and settled at 45,109 CC.
 
 ## Linux desktop with QCodex
 
-The native server listed **233 tools**. A visible Linux window saved a PDF and a copy. The desktop has a wider command set.
-Install matching `pdfcraft` and `pdfcraft-cli` binaries and configure the `pdfcraft` MCP
-server in your QCodex profile. Use `pdfcraft-cli mcp --when-closed launch` as the command
-in a graphical session. Set `--automation-read-root` and `--automation-write-root` to a dedicated project directory.
-See the [native MCP guide](mcp.md) for file access and connection options.
+Install matching `pdfcraft` and `pdfcraft-cli` binaries side by side. In a graphical session,
+create a dedicated folder for the PDFs you want to share. To register the server in your
+QCodex profile, use the CLI’s absolute path as the command. Pass the arguments after it
+as separate strings with the expanded absolute path of your folder. For example, this
+shell command shows how to start the same server in a terminal.
 
-The check left the window idle for 34 seconds before continuing. The connection refresh happens before a command. An uncertain edit is never replayed automatically.
-The controlled window skips the startup update prompt. Manual update checks remain available.
-The desktop tests used the native QCodex app server with scripted calls. They do not establish
-that a model will select every listed tool.
+```sh
+project="$HOME/Documents/ArtCraft/Agents/PdfCraft"
+mkdir -p "$project"
+/absolute/path/to/pdfcraft-cli mcp --when-closed launch --compact \
+  --automation-read-root "$project" --automation-write-root "$project"
+```
+
+Set the window's agent folders to match the two roots and enable agent control in
+**Preferences → AI Integrations** or the suite launcher. See the [native MCP guide](mcp.md).
+With `--compact` the model gets 23 core tools, `tool_search` and `tool_call`. Omit the flag to advertise all
+233 definitions at startup. Either way, the allowed folder stays the same.
+
+To edit the visible document, have the agent check `agent_folders` and use `ui_open` with
+the absolute path. A new window may return an empty list until the PDF loads. Ask for
+`doc_inspect` again before using the linked document ID and revision. In compact mode,
+use `tool_search` to find `page_rotate` and `doc_save_copy`, then `tool_call` to run them.
+Use a fresh filename for the copy. The headless `doc_open` and `doc_save` commands
+operate on separate CLI documents. `command_run` also uses the headless session.
+Pass the visible document ID to the editing tool. A headless command will refuse that ID.
+
+On 21 December 2026, native QCodex 0.179.0 and Qwen4 on R730 ran the same three-page
+task in two fresh Linux profiles. Both runs used the same binaries before the empty-window
+lookup fix. Both rotated only page 2, preserved the original and left the editor open.
+Independent renders matched between the two copies.
+
+| Initial menu | First visible window | Whole task | Uncached input tokens |
+| --- | ---: | ---: | ---: |
+| Full, 233 tools | 736.56 s | 1,371.20 s | 129,103 |
+| Compact, 25 tools | 100.82 s | 380.12 s | 21,700 |
+
+Uncached input is the cumulative input token count minus the reported cached count.
+Each timing describes one run including retries. Both queried a document before one
+was available. The compact run also retried a relative path. Cache state and tool
+choices can change the timings.
+
+### Two more runs on the same PDF
+
+With the empty-window fix, a compact run took 409.24 seconds and used 7,321 uncached
+input tokens. QCodex tried `doc_save` first and recovered with `doc_save_copy`.
+With the updated `ui_open` description it took 410.13 seconds and used 20,955 uncached
+input tokens. The window appeared after 96.60 seconds. The model twice tried
+`command_run` before using `mcp__pdfcraft__tool_call` for `page_rotate` and
+`doc_save_copy`. Sixteen calls succeeded. The four observations do not establish a
+speed gain from changing the description.
+
+In all four runs, the source kept its original digest. Page 2 alone rotated 90 degrees.
+qpdf checked each copy and PDFium rendered matching pages across runs. The pypdf
+reader reported a cross-reference warning on the incremental saves.
+
+A separate scripted check continued after 34 seconds idle. The connection refreshes
+before a command. An uncertain edit is never replayed automatically. The controlled
+window skips the startup update prompt. Manual update checks remain available.
 
 ## Try a three-page document
 
@@ -72,7 +120,7 @@ saved chat.
 > clockwise by 90 degrees. Export a new copy as Documents/Turned.pdf and leave the source file
 > untouched. Stop if the name is taken.
 
-**The copy command keeps the original window linked.** The rotation remains in that window’s
+**The original stays open.** Opening the confirmed copy transfers the link. The rotation remains in the original window’s
 unsaved draft. Pressing **Save** there can still update the original. Inspect the exported copy
 separately in Files. Check that an existing destination stayed untouched.
 
@@ -95,7 +143,7 @@ export.
 
 The [native MCP server](mcp.md) has broader desktop access. The browser uses the Rust editor and
 OCR worker with
-[WebOS host `59374100`](https://github.com/CC-David-CC/pdfcraft/tree/59374100c14f22543ca8e5d08d63dacad339df72).
+[WebOS host `2f4e9822`](https://github.com/CC-David-CC/pdfcraft/tree/2f4e9822fc69531d5f3422cd50021d99034d7e10).
 The tested engine came from `4adb784f`. Later changes affected the wrapper and tests.
 
 The [release recipe](../webos/README.md#browser-builds) uses `webos/build.py --profile release`,
@@ -118,4 +166,14 @@ All 62 local WebOS tests passed, including the
 [host checks](../webos/tests/host-boundary.test.mjs). The
 [QCodex fixture](https://github.com/CC-David-CC/webos-qcodex/blob/bdaf1f20dc67f981c8cf9005e5ef1b9abb65c3a85404e375b59053a0679414ab/tests/pdfcraft-mcp.integration.mjs)
 now supplies the revision callback used by the browser host. The recovery test passed.
-Physical phones and agent-only reopening of a saved copy still need verification.
+The later signed check at the top of this guide verified that QCodex could reopen the
+copy. Physical phones remain untested.
+
+### Native test environment
+
+For the snapshot-to-print UI test, use a short temporary directory in an isolated test
+profile. The same test binary passed three times with a 17-character temporary path
+and missed the print dialog three times with paths of 153 or 218 characters.
+The original source also missed that dialog with a long path. The large cut-page
+notice check exceeded its wait in an unoptimized build and passed with the project’s
+usual optimization settings. Neither check exercises the linked document lookup.

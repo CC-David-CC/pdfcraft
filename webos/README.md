@@ -126,12 +126,14 @@ the second page. Undo each change independently, then redo both. Switch to
 Shared and undo across participants. Switch back, leave only page two rotated,
 save a new copy and reopen both. Check text, page count and rotations in an
 independent reader. Check that an old edit ID, a different window and an existing
-copy path are refused. Run the app-level regression checks with
+copy path are refused. Run the app-level checks from the repository root with the
+WebOS workspace dependencies available, including `@webos/runtime`. The linked
+automation tests are a module in the `it` test binary.
 
 ```sh
 cargo test --locked -p pdfcraft-engine --lib participant::
-cargo test --locked -p pdfcraft-automation --test linked
-cargo test --locked -p pdfcraft-ui-egui --lib linked_undo
+cargo test --locked -p pdfcraft-automation --test it linked::
+cargo test --locked -p pdfcraft-ui-egui --lib linked
 node --experimental-vm-modules --test webos/tests/*.test.mjs
 python3 -m unittest discover -s webos/tests
 ```
