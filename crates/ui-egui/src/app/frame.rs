@@ -44,12 +44,14 @@ impl PdfCraftApp {
         let typing_refused = std::mem::take(&mut self.typing_refused);
         #[cfg(target_arch = "wasm32")]
         let mut opened = false;
+        let command_guard = self.take_agent_command_guard();
         embed::before_input(ctx, |output| {
-            for fired in &output.fired {
-                // A key pressed with typing the field refused (⌘S right after Enter) goes with the refusal.
-                if typing_refused && fired.source == craft::ui::runtime::commands::FireSource::Key {
-                    continue;
-                }
+            crate::agent_scope::confine(command_guard.as_ref(), || {
+                for fired in &output.fired {
+                    // A key pressed with typing the field refused (⌘S right after Enter) goes with the refusal.
+                    if typing_refused && fired.source == craft::ui::runtime::commands::FireSource::Key {
+                        continue;
+                    }
                 #[cfg(target_arch = "wasm32")]
                 let was_open = self.palette_open;
                 self.run_fired(ctx, fired);
@@ -60,6 +62,7 @@ impl PdfCraftApp {
                     opened = true;
                 }
             }
+            });
             for declined in &output.declined {
                 self.run_declined(declined);
             }
@@ -169,7 +172,10 @@ impl PdfCraftApp {
             catalogs.set_dates(craft_i18n::DateFormat::new(&craft_i18n::Region::from_tag(date_language)));
             self.host_date_language = Some(date_language.to_string());
         }
-        let lang = catalogs.from_code(language.code()).unwrap_or(craft_i18n::Lang::EN);
+        // The shared widgets' own words (Preferences' title, page list, OK, Apply, Cancel) follow open Preferences'
+        // language pick, as the app's strings do, so the preview is one language. Dates keep the saved one.
+        let drawn = self.drawn_language();
+        let lang = catalogs.from_code(drawn.code()).unwrap_or(craft_i18n::Lang::EN);
         if self.host.lang() != lang {
             self.host = std::sync::Arc::new(self.host.with_lang(lang));
         }

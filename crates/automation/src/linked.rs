@@ -209,7 +209,7 @@ impl WindowTools {
             self.clipboard_revision = None;
         }
         if name == "doc_list" || (name == "doc_inspect" && args.get("doc").is_none()) {
-            let summary = if name == "doc_list" { crate::summary(doc) } else { crate::info(doc) };
+            let summary = if name == "doc_list" { crate::summary(doc) } else { crate::info(doc, &Default::default()) };
             return Ok((json!({"documents":[summary]}), None));
         }
         if name == "doc_save_copy" {

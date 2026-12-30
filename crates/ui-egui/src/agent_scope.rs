@@ -5,7 +5,7 @@
 //!
 //! The window checks a path where it opens a file ([`crate::PdfCraftApp::open_path`] and the
 //! others that open through it) and in its file service ([`crate::confined_files::ConfinedFiles`]:
-//! saves, reads, and the file picks a request answers).
+//! saves and reads).
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -40,6 +40,12 @@ pub fn confine<R>(guard: Option<&Guard>, f: impl FnOnce() -> R) -> R {
     }
     let _restore = Restore(CURRENT.with(|current| current.replace(guard.cloned())));
     if guard.is_some() { pdfcraft_engine::Participant::Agent.run(f) } else { f() }
+}
+
+/// The authority of the current request, retained for its asynchronous continuation.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn current() -> Option<Guard> {
+    CURRENT.with(|current| current.borrow().clone())
 }
 
 /// Whether an agent's folders are in force on this thread.

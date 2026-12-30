@@ -68,6 +68,8 @@ fn next_id() -> u64 {
 
 #[derive(Clone)]
 pub(crate) struct Snapshot {
+    pub step: crate::HistoryStep,
+    pub lineage: std::sync::Arc<Vec<u64>>,
     pub label: Label,
     pub cos: Graph,
     pub keys: Keys,
@@ -83,6 +85,7 @@ pub(crate) struct Snapshot {
 pub(crate) struct Basis {
     pub cos: Graph,
     pub keys: Keys,
+    lineage: std::sync::Arc<Vec<u64>>,
     applied: Vec<u64>,
 }
 
@@ -166,7 +169,7 @@ fn merge(base: &Graph, target: &Graph, actual: &Graph) -> Result<Graph, EditErro
 
 impl Editor {
     pub(crate) fn record(&mut self, label: Label, cos: Graph, keys: Keys, scope: Scope, author: Participant) {
-        Self::push_bounded(&mut self.undo, Snapshot { label, cos, keys, scope, author, owner: author, id: next_id(), basis: None });
+        Self::push_bounded(&mut self.undo, Snapshot { step: crate::HistoryStep::next(), lineage: self.redaction_lineage.clone(), label, cos, keys, scope, author, owner: author, id: next_id(), basis: None });
         self.redo.retain(|s| self.mode == HistoryMode::Separate && s.owner != author);
     }
 
@@ -201,9 +204,11 @@ impl Editor {
         {
             return Err(conflict());
         }
+        // Never rebase through an applied redaction. An ordinary chronological
+        // undo or redo restores the lineage together with the document.
         if let Some(basis) = step.basis.take() {
             if basis.applied != self.applied() {
-                if basis.keys != self.keys || basis.keys != step.keys {
+                if basis.lineage != self.redaction_lineage || step.lineage != self.redaction_lineage || basis.keys != self.keys || basis.keys != step.keys {
                     return Err(conflict());
                 }
                 step.cos = merge(&basis.cos, &step.cos, &self.cos)?;
@@ -211,7 +216,7 @@ impl Editor {
             }
         } else if let Some(first) = self.undo.get(index) {
             let base = first.cos.clone();
-            if first.keys != step.keys || self.keys != step.keys {
+            if step.lineage != self.redaction_lineage || first.keys != step.keys || self.keys != step.keys {
                 return Err(conflict());
             }
             let target = merge(&base, &step.cos, &self.cos)?;
@@ -224,6 +229,7 @@ impl Editor {
             step.cos = target;
             scope = Scope::Full;
         }
+        std::mem::swap(&mut self.redaction_lineage, &mut step.lineage);
         std::mem::swap(&mut self.cos, &mut step.cos);
         std::mem::swap(&mut self.keys, &mut step.keys);
         let label = step.label.clone();
@@ -232,7 +238,7 @@ impl Editor {
             Self::push_bounded(&mut self.undo, step);
         } else {
             step.owner = actor;
-            step.basis = Some(Box::new(Basis { cos: self.cos.clone(), keys: self.keys.clone(), applied: self.applied() }));
+            step.basis = Some(Box::new(Basis { lineage: self.redaction_lineage.clone(), cos: self.cos.clone(), keys: self.keys.clone(), applied: self.applied() }));
             Self::push_bounded(&mut self.redo, step);
         }
         Ok((label, scope))

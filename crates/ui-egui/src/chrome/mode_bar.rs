@@ -8,8 +8,9 @@ use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{CommandSearch, IconButton};
 use craft::ui::contract::{Bind, CollectionEvent, Pad, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::layout_components::Row;
-use craft::ui::menu::HelpEntry;
+use craft::ui::menu::{HelpEntry, SearchIndex, SearchWords, Synonyms};
 use craft::ui::patterns::panels::CommandPalette;
+use craft::ui::runtime::env::Env;
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 
 use pdfcraft_engine::catalog::{Availability, TOOL_GROUPS};
@@ -46,7 +47,7 @@ impl ItemSource<usize> for ModeTabs {}
 pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let hidden = app.hidden_interface();
     let menus = app.native_menu.is_none() && !hidden.menubar;
-    Row::new().show(ui, |ui, _| {
+    Row::new().fill().show(ui, |ui, _| {
         if menus {
             // The mode bar insets its controls by the control pad. Give the menu titles the same inset.
             Row::new().pad(Pad::Control).show(ui, |ui, _| app.menu_bar_ui(ui));
@@ -95,6 +96,10 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     return;
                 }
                 // The bar lays its parts out along an unbounded row, so the strip takes its natural length (16.3).
+                // With no menus before it the strip starts at the window edge: give it the panel inset.
+                if !menus {
+                    ui.add_space(Env::of(ui).tokens.space.pad.regular);
+                }
                 let strip = TabStrip::new(tl!("Modes")).kind(TabKind::Text).natural_height(true);
                 let strip = match shown {
                     Some(at) => strip.shown(at),
@@ -103,7 +108,7 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 let out = strip
                     .show_items(ui, &ModeTabs, &mut |key, _| Tab::new(tl!(MODES[*key % MODES.len()].1)).text_role(craft::theme::TypeRole::Label));
                 for event in out.response.events {
-                    if let CollectionEvent::Selection(SelectionChange::Set(keys)) = event
+                    if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
                         && let Some((mode, _)) = keys.last().and_then(|at| MODES.get(*at))
                     {
                         selected = Some(*mode);
@@ -117,8 +122,11 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if app.palette_open {
         let ctx = ui.ctx().clone();
         let entries = palette_entries(app, &ctx);
+        let env = Env::of(ui);
+        let view = env.view();
+        let index = SearchIndex::new(&view, &entries, &Synonyms::of(&view.words::<SearchWords>()));
         let active = app.active_ids().filter(|_| cfg!(target_arch = "wasm32"));
-        let palette = CommandPalette::new(tl!("Find tools and commands"), &entries, Bind::bound(&mut app.palette_open));
+        let palette = CommandPalette::new(tl!("Find tools and commands"), &entries, &index, Bind::bound(&mut app.palette_open));
         // Keep command matches first. Only an explicit pick passes the literal query to Find.
         let palette = if active.is_some() {
             palette.fallback(craft::ui::runtime::env::WordTemplate::new(tl!("Find “{text}” in PDF")))
